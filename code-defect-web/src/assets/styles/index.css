@@ -1,0 +1,145 @@
+/* =========================================================
+ * 全局基础样式 - 代码缺陷预测与可解释分析系统
+ * 浅色后台管理风格：简洁、专业、科技感
+ * ========================================================= */
+
+:root {
+  /* 主题色（Semi Design 蓝，覆盖 Element Plus 默认主色） */
+  --el-color-primary: #0064fa;
+  --el-color-primary-light-3: #4d93fc;
+  --el-color-primary-light-5: #80b2fd;
+  --el-color-primary-light-7: #b3d1fe;
+  --el-color-primary-light-8: #cce0fe;
+  --el-color-primary-light-9: #e6f0ff;
+  --el-color-primary-dark-2: #0050c8;
+
+  /* 业务变量（Semi Design 基础令牌） */
+  --cd-primary: #0064fa;
+  --cd-bg: #f7f8fa;
+  --cd-card: #ffffff;
+  --cd-border: #f2f3f5;
+  --cd-text: #1d2129;
+  --cd-text-secondary: #4e5969;
+  --cd-sidebar: #16233a;
+  --cd-sidebar-width: 220px;
+  --cd-sidebar-collapsed-width: 64px;
+
+  /* Semi 风格语义色（浅底深字胶囊标签） */
+  --cd-success-bg: #e8ffea;
+  --cd-success-text: #00b42a;
+  --cd-warning-bg: #fff7e8;
+  --cd-warning-text: #ff7d00;
+  --cd-danger-bg: #ffece8;
+  --cd-danger-text: #f53f3f;
+  --cd-info-bg: #e8f3ff;
+  --cd-info-text: #0064fa;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', Arial, sans-serif;
+  font-size: 14px;
+  color: var(--cd-text);
+  background-color: var(--cd-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ---------- 页面通用容器 ---------- */
+.page-container {
+  padding: 4px;
+}
+
+.page-card {
+  background: var(--cd-card);
+  border: 1px solid var(--cd-border);
+  border-radius: 8px;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.05);
+  padding: 20px;
+  margin-bottom: 16px;
+}
+
+.page-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+
+.page-card-title {
+  position: relative;
+  padding-left: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--cd-text);
+  line-height: 18px;
+}
+
+.page-card-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 1px;
+  width: 4px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--cd-primary);
+}
+
+/* ---------- 占位区域（后续接入真实组件/图表/编辑器） ---------- */
+.placeholder-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 180px;
+  padding: 24px;
+  border: 1px dashed #cfd8e6;
+  border-radius: 8px;
+  background: #fafbfd;
+  color: #8a97aa;
+  text-align: center;
+}
+
+.placeholder-box .placeholder-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #6b7a90;
+}
+
+.placeholder-box .placeholder-desc {
+  font-size: 12px;
+  color: #9aa7ba;
+}
+
+/* ---------- 滚动条（简洁风格） ---------- */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c8d0dd;
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #aab6c8;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}

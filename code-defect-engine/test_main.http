@@ -1,0 +1,40 @@
+# Code Defect Engine 接口调试
+
+### 服务信息
+GET http://127.0.0.1:8000/
+Accept: application/json
+
+### 健康检查
+GET http://127.0.0.1:8000/api/engine/health
+Accept: application/json
+
+### 特征提取（模拟）
+POST http://127.0.0.1:8000/api/engine/features/extract
+Content-Type: application/json
+
+{
+  "project_id": 1,
+  "commit_hash": "a1b2c3d4e5f60000000000000000000000000001",
+  "repository_url": "https://github.com/spring-projects/spring-petclinic.git",
+  "feature_version": "v1"
+}
+
+### 缺陷预测（模拟）
+POST http://127.0.0.1:8000/api/engine/predict
+Content-Type: application/json
+
+{
+  "commit_hash": "a1b2c3d4e5f60000000000000000000000000001",
+  "model_code": "fusion_model",
+  "threshold": 0.5
+}
+
+### 可解释分析（模拟）
+POST http://127.0.0.1:8000/api/engine/explain
+Content-Type: application/json
+
+{
+  "commit_hash": "a1b2c3d4e5f60000000000000000000000000001",
+  "prediction_id": 1,
+  "model_code": "fusion_model"
+}

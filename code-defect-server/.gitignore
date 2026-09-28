@@ -1,0 +1,58 @@
+# ===== 编译产物 =====
+target/
+!**/src/main/**/target/
+!**/src/test/**/target/
+build/
+out/
+
+# ===== 本地环境配置（含数据库密码等敏感信息，禁止上传） =====
+application-local.yml
+application-local.yaml
+application-local.properties
+**/application-local.yml
+**/application-local.yaml
+
+# ===== 环境变量 =====
+.env
+.env.*
+!.env.example
+
+# ===== 日志 =====
+logs/
+*.log
+
+# ===== 运行时数据目录（禁止入库） =====
+# 本地 MySQL 数据目录（体积巨大且含用户数据）
+# mysql/
+# 用户上传文件（头像等）
+# uploads/
+
+# ===== Maven Wrapper 体积文件 =====
+.mvn/wrapper/maven-wrapper.jar
+
+# ===== Spring Boot Devtools / STS =====
+HELP.md
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+
+# ===== IntelliJ IDEA =====
+.idea
+*.iws
+*.iml
+*.ipr
+
+# ===== NetBeans =====
+/nbproject/private/
+/nbbuild/
+/nbdist/
+/.nb-gradle/
+
+# ===== VS Code / 系统 =====
+.vscode/
+.DS_Store
+Thumbs.db

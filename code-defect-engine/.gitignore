@@ -1,0 +1,60 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/
+
+# ===== 环境变量（密钥/配置，禁止上传） =====
+.env
+.env.*
+!.env.example
+
+# ===== Git 克隆仓库缓存（体积巨大，必须忽略） =====
+repositories/
+
+# ===== 训练产物：模型文件（每次实验生成，不入库） =====
+models/
+*.pt
+*.pkl
+*.h5
+*.onnx
+
+# ===== 实验结果导出产物（Spring 调 /results/export 生成） =====
+results/
+
+# ===== ID 缓存 SQLite 产物 =====
+id_cache.db
+id_cache.db-shm
+id_cache.db-wal
+
+# ===== CodeBERT / HuggingFace 本地缓存（模型数百 MB，禁止入库） =====
+.cache/
+data/embeddings/
+
+# ===== CodeBERT 全量微调产物（checkpoint / 评估结果 / 数据集文本） =====
+checkpoints/
+outputs/
+data/finetune/
+data/szz/
+
+# ===== 日志 =====
+logs/
+*.log
+
+# ===== IDE / 系统 =====
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

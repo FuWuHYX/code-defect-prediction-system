@@ -1,0 +1,35 @@
+# 多项目数据采集配置（scripts/collect_projects.py 读取）
+#
+# 约束：
+#   - name 即 project_key，只允许字母 / 数字 / - / _（repositories/ 目录名白名单一致）
+#   - url 仅允许 http:// 与 https://（复用 engine 的 URL 白名单校验）
+#   - max_commits 单项目采集上限：防止误配超大型仓库拖垮磁盘 / 数据库
+#   - since 只采集该日期（含）之后的提交（可选）
+#   - 默认只启用 spring-petclinic；其余项目按需取消注释，逐个验证后再启用
+#
+# 数据扩充目标：把有效标注从 64 条扩到 300+（标签仍必须走 SZZ + 人工审核，
+# 本文件只负责采集 Commit / Diff / 特征，绝不自动生成 defect_label）。
+
+projects:
+  - name: spring-petclinic
+    url: https://github.com/spring-projects/spring-petclinic.git
+    branch: main
+    language: java
+    description: Spring 官方示例项目（既有 64 条标注基线的来源）
+    max_commits: 1000
+    # since: 2020-01-01
+
+  # ---- 以下为推荐的 Spring 生态中小型项目，启用前先确认网络与磁盘 ----
+  - name: spring-boot-admin
+    url: https://github.com/codecentric/spring-boot-admin.git
+    branch: main
+    language: java
+    description: Spring Boot 管理监控台（中型，长期维护，fix 提交多）
+    max_commits: 800
+
+  - name: spring-cloud-gateway
+    url: https://github.com/spring-cloud/spring-cloud-gateway.git
+    branch: main
+    language: java
+    description: Spring Cloud 网关（中型，issue/fix 密集）
+    max_commits: 800

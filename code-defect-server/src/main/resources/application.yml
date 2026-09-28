@@ -1,0 +1,97 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: code-defect-server
+
+  # 本地敏感配置（JWT_SECRET / DB_PASSWORD 等）从模块根目录 .env 读取；
+  # 文件不存在时忽略（不报错），此时需通过系统环境变量提供同名变量。
+  # .env 已在 .gitignore 中忽略，绝不入库；模板见 .env.example。
+  config:
+    import: optional:file:./.env[.properties]
+
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    # 非敏感项保留本地默认值（localhost:3306 / 库名 / 用户），密码必须由环境变量提供
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:code_defect_prediction_db}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD}
+
+  # 头像等文件上传大小限制（POST /api/users/avatar）
+  servlet:
+    multipart:
+      max-file-size: 5MB
+      max-request-size: 10MB
+
+# =========================================================
+# Python AI 引擎（FastAPI / code-defect-engine）配置
+# internal-token 与引擎侧 ENGINE_INTERNAL_TOKEN 必须一致，
+# 由本服务在调用引擎时通过 X-Engine-Token 请求头携带，前端不可见。
+# =========================================================
+engine:
+  base-url: ${ENGINE_BASE_URL:http://localhost:8000}
+  internal-token: ${ENGINE_INTERNAL_TOKEN:}
+  # Engine 模型目录（可选）：用于校验 model_info.file_path 中"相对路径"指向的文件是否存在。
+  # 未配置时不对相对路径做存在性判定（绝对路径仍会校验）。
+  model-dir: ${ENGINE_MODEL_DIR:}
+
+# =========================================================
+# JWT 认证配置
+# secret 一律来自环境变量 / 本地 .env，代码与配置文件不保留任何真实 secret；
+# 更换 secret 会使此前签发的所有 Token 立即失效（需重新登录）。
+# =========================================================
+jwt:
+  secret: ${JWT_SECRET}
+  # Token 有效期（毫秒）：默认 24 小时
+  expiration: ${JWT_EXPIRATION:86400000}
+
+# =========================================================
+# SpringDoc OpenAPI 配置
+# =========================================================
+springdoc:
+  api-docs:
+    enabled: true
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+  group-configs:
+    - group: default
+      paths-to-match: /**
+      packages-to-scan: com.codedefect.server
+
+# =========================================================
+# Knife4j 配置
+# 注意：Knife4j 4.5.0 与 springdoc 2.8.9 存在已知兼容性问题
+# （SpringDocConfigProperties.getGroupConfigs() 方法找不到），
+# 因此必须关闭其扩展逻辑，仅保留 /doc.html 静态页面能力。
+# =========================================================
+knife4j:
+  enable: false
+  setting:
+    language: zh_cn
+    # Knife4j 文档：http://localhost:8080/doc.html
+    # OpenAPI 原始 JSON：http://localhost:8080/v3/api-docs/default
+    # 原生 Swagger UI：http://localhost:8080/swagger-ui.html
+    # 分组配置：http://localhost:8080/v3/api-docs/swagger-config
+
+mybatis-plus:
+  configuration:
+    # 数据库字段下划线自动映射 Java 驼峰
+    map-underscore-to-camel-case: true
+
+    # 控制台打印 SQL
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+  global-config:
+    db-config:
+      # 主键自增
+      id-type: auto
+
+      # 逻辑删除
+      logic-delete-field: isDeleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+
+  mapper-locations:
+    - classpath:/mapper/**/*.xml

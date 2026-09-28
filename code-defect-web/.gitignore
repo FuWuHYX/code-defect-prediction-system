@@ -1,0 +1,32 @@
+# ===== 依赖与构建产物 =====
+node_modules
+dist
+dist-ssr
+coverage
+
+# ===== 日志 =====
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ===== 环境变量（含密钥的本地配置，禁止上传） =====
+.env
+.env.*
+!.env.example
+*.local
+
+# ===== 编辑器与系统文件 =====
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+Thumbs.db
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
