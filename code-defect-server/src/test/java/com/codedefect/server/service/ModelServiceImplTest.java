@@ -78,7 +78,9 @@ class ModelServiceImplTest {
         service = new ModelServiceImpl(
                 commitInfoMapper, featureDataMapper, modelInfoMapper, predictionResultMapper,
                 engineModelClient, labelService, fusionModelResolver,
-                new TransactionTemplate(txManager), engineFusionTrainClient);
+                new TransactionTemplate(txManager), engineFusionTrainClient,
+                mock(com.codedefect.server.service.OperationLogService.class),
+                new com.fasterxml.jackson.databind.ObjectMapper());
 
         // 默认无预测引用、文件存在；具体用例可覆盖
         when(predictionResultMapper.selectList(any())).thenReturn(List.of());

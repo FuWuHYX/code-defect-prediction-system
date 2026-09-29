@@ -7,20 +7,31 @@
           <h2 class="dash-title">数据概览</h2>
           <p class="dash-subtitle">全面掌握系统运行状态、预测统计与项目风险分布，助力代码质量持续提升</p>
         </div>
-        <el-button class="dash-hero__btn" :loading="checking" @click="refreshServices">
-          <el-icon v-if="!checking">
-            <Refresh />
-          </el-icon>
-          <span>{{ checking ? '检测中…' : '检测服务状态' }}</span>
-        </el-button>
+        <div class="dash-hero__actions">
+          <el-button v-if="userStore.isAdmin" class="dash-hero__btn dash-hero__btn--primary"
+            @click="serviceDialogVisible = true">
+            <el-icon>
+              <Tools />
+            </el-icon>
+            <span>服务管理</span>
+          </el-button>
+          <el-button class="dash-hero__btn" :loading="checking" @click="refreshServices()">
+            <el-icon v-if="!checking">
+              <Refresh />
+            </el-icon>
+            <span>{{ checking ? '检测中…' : '检测服务状态' }}</span>
+          </el-button>
+        </div>
       </div>
 
       <!-- 服务状态卡片（Web 前端 / Spring Boot 后端 / AI 引擎） -->
       <div class="service-grid">
         <div v-for="item in serviceRows" :key="item.key" class="service-card page-card-flat">
           <div class="service-card__head">
-            <span class="service-card__icon" :style="{ color: item.tint, background: item.tintBg }">
-              <el-icon :size="26">
+            <span class="service-card__icon" :style="{ background: item.tintBg }">
+              <!-- Spring Boot：官方图标（本地 SVG 资源）；其余卡片用 Element 图标 -->
+              <img v-if="item.key === 'backend'" :src="springBootIcon" width="29" height="29" alt="Spring Boot" />
+              <el-icon v-else :size="26" :style="{ color: item.tint }">
                 <component :is="item.icon" />
               </el-icon>
             </span>
@@ -53,10 +64,10 @@
             <g v-else-if="item.status === 'DOWN'" class="spark-ecg">
               <!-- 底层虚线：整条心电波形全覆盖 -->
               <path class="spark-ecg__track" :d="SPARK_DOWN" :stroke="sparkColor(item.status, item.key)" fill="none"
-                stroke-width="2" pathLength="100" />
+                stroke-width="2" stroke-linecap="round" stroke-linejoin="round" pathLength="100" />
               <!-- 上层实线：沿虚线从无到有，只扫描一半后归零 -->
               <path class="spark-ecg__scan" :d="SPARK_DOWN" :stroke="sparkColor(item.status, item.key)" fill="none"
-                stroke-width="3" pathLength="100" />
+                stroke-width="3" stroke-linecap="round" stroke-linejoin="round" pathLength="100" />
             </g>
             <path v-else class="spark-checking" :d="SPARK_CHECKING" :stroke="sparkColor(item.status, item.key)"
               stroke-width="2.5" fill="none" stroke-linecap="round" />
@@ -243,6 +254,9 @@
         <p class="risk-empty__hint">当前没有预测为高风险的 Commit，代码质量良好！</p>
       </div>
     </div>
+
+    <!-- 服务启动中心（仅管理员）：启动/检测核心服务，关闭后同步顶部服务状态 -->
+    <ServiceLauncherDialog v-model="serviceDialogVisible" @closed="refreshServices()" />
   </div>
 </template>
 
@@ -257,12 +271,19 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import MetricCard from '@/components/MetricCard.vue'
 import RiskTag from '@/components/RiskTag.vue'
+import ServiceLauncherDialog from '@/components/ServiceLauncherDialog.vue'
 import ModelAnalysisPanel from './ModelAnalysisPanel.vue'
 import LabelFunnelPanel from './LabelFunnelPanel.vue'
-import { getBackendHealth, getEngineHealth } from '@/api/system'
+import { probeServices } from '@/utils/serviceProbe'
+import springBootIcon from '@/assets/spring-boot.svg'
 import { getDashboardOverview, getHighRiskCommits, getPredictionTrend } from '@/api/dashboard'
+import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
+const userStore = useUserStore()
+
+/* 服务启动中心弹窗（仅管理员入口可见） */
+const serviceDialogVisible = ref(false)
 
 /* ---------------- 系统运行状态（保留原逻辑） ---------------- */
 const STATUS = {
@@ -293,7 +314,7 @@ const serviceRows = computed(() => [
     key: 'backend',
     label: 'Spring Boot Backend',
     desc: ['业务逻辑处理与数据持久化服务', 'Spring Boot / RESTful 核心业务与调度服务'],
-    icon: 'Coin',
+    icon: null,
     tint: '#00A870',
     tintBg: '#E4F8EF',
     status: services.value.backend
@@ -309,27 +330,23 @@ const serviceRows = computed(() => [
   }
 ])
 
-function resolveStatus(promise) {
-  return promise
-    .then((res) => (res?.code === 200 && res?.data?.status === STATUS.UP ? STATUS.UP : STATUS.DOWN))
-    .catch(() => STATUS.DOWN)
-}
+async function refreshServices(silent = false) {
+  if (!silent) {
+    checking.value = true
+    // 三个服务同时进入检测态，UP 波浪组在结果返回后同一 tick 挂载，保证动画相位一致
+    services.value.frontend = STATUS.CHECKING
+    services.value.backend = STATUS.CHECKING
+    services.value.engine = STATUS.CHECKING
+  }
 
-async function refreshServices() {
-  checking.value = true
-  // 三个服务同时进入检测态，UP 波浪组在结果返回后同一 tick 挂载，保证动画相位一致
-  services.value.frontend = STATUS.CHECKING
-  services.value.backend = STATUS.CHECKING
-  services.value.engine = STATUS.CHECKING
+  // 状态检测由前端自行完成（no-cors 直连探测 8080/8000），不依赖 Manager；
+  // Manager 在线时自动采用其结果（含 PID/运行时长），离线时降级为直连探测
+  const result = await probeServices()
+  services.value.backend = result.data['spring-boot']?.running ? STATUS.UP : STATUS.DOWN
+  services.value.engine = result.data['fast-api']?.running ? STATUS.UP : STATUS.DOWN
 
-  const [backendStatus, engineStatus] = await Promise.all([
-    resolveStatus(getBackendHealth()),
-    resolveStatus(getEngineHealth())
-  ])
   // 前端页面本身已在浏览器中运行，恒为 UP
   services.value.frontend = STATUS.UP
-  services.value.backend = backendStatus
-  services.value.engine = engineStatus
 
   checking.value = false
 }
@@ -346,12 +363,14 @@ function statusBadgeClass(status) {
   return 'is-checking'
 }
 
-/* 服务卡片迷你趋势线：标准正弦波浪（等幅等周期）+ 无缝循环流动（首尾同高、水平切线，双份拼接平移） */
+/* 正常状态：大波幅柔顺起伏 + 无缝循环（首尾同高、水平切线，峰谷贴近上下边缘） */
 const SPARK_UP =
-  'M0,22 C13.75,4 41.25,4 55,22 C68.75,40 96.25,40 110,22 C123.75,4 151.25,4 165,22 C178.75,40 206.25,40 220,22'
+  'M0,24 C14,24 22,4 40,6 C54,8 58,40 76,41 C90,42 98,6 116,5 C130,4 138,38 156,40 C170,42 178,10 196,8 C204,7 212,24 220,24'
+
+/* 异常状态：标准 ECG 心电监护波形（基线 + 明显小P波 + 大QRS尖峰 + 第二QRS），配合 spark-ecg 虚线轨道与扫描动画 */
 const SPARK_DOWN =
-  'M0,24 H42 L48,24 L53,16 L58,24 H66 L72,24 L80,6 L88,39 L94,24 H112 L118,24 L127,11 L136,31 L142,24 H220'
-const SPARK_CHECKING = 'M0,22 H220'
+  'M0,24 H50 L56,24 L60,8 L66,24 H74 L84,3 L96,41 L104,24 H128 L138,9 L148,34 L156,24 H220'
+const SPARK_CHECKING = 'M 0 24 H 220'
 
 function sparkPath(status) {
   if (status === STATUS.UP) return SPARK_UP
@@ -390,7 +409,8 @@ const metrics = computed(() => {
     { title: 'Commit 总数', numeric: o?.commitCount ?? 0, decimals: 0, value: o?.commitCount ?? 0, suffix: '条', icon: 'Document', color: '#0FC6C2' },
     { title: '已分析 Commit', numeric: o?.analyzedCommitCount ?? 0, decimals: 0, value: o?.analyzedCommitCount ?? 0, suffix: '条', icon: 'TrendCharts', color: '#722ED1' },
     { title: '高风险 Commit', numeric: o?.highRiskCount ?? 0, decimals: 0, value: o?.highRiskCount ?? 0, suffix: '条', icon: 'Warning', color: '#F53F3F' },
-    { title: '平均缺陷概率', numeric: toPercentNumber(o?.averageDefectProbability), decimals: 2, value: formatPercent(o?.averageDefectProbability), suffix: '%', icon: 'Histogram', color: '#FF7D00' },
+    // 无数据时 formatPercent 返回 '--'，suffix 置空避免拼出 '--%'
+    { title: '平均缺陷概率', numeric: toPercentNumber(o?.averageDefectProbability), decimals: 2, value: formatPercent(o?.averageDefectProbability), suffix: o?.averageDefectProbability == null ? '' : '%', icon: 'Histogram', color: '#FF7D00' },
     { title: '模型 F1', numeric: model?.f1 ?? null, decimals: 4, value: model?.f1 != null ? model.f1.toFixed(4) : '--', suffix: '', icon: 'Cpu', color: '#722ED1' },
     { title: '模型 AUC', numeric: model?.rocAuc ?? null, decimals: 4, value: model?.rocAuc != null ? model.rocAuc.toFixed(4) : '--', suffix: '', icon: 'Histogram', color: '#0E7AFA' }
   ]
@@ -439,6 +459,9 @@ async function loadOverview() {
   } finally {
     overviewLoading.value = false
   }
+  // 数据更新后重绘风险分布（刷新、数据从无到有/从有到无均覆盖）
+  await nextTick()
+  renderRiskChart()
 }
 
 async function loadTrend() {
@@ -475,8 +498,17 @@ let riskChart = null
 let trendChart = null
 
 function renderRiskChart() {
-  if (!riskChartEl.value) return
-  if (!riskChart) riskChart = echarts.init(riskChartEl.value)
+  // 无数据时容器被 v-if 移除：释放旧实例，避免持有已卸载 DOM
+  if (!riskChartEl.value || !hasRiskData.value) {
+    riskChart?.dispose()
+    riskChart = null
+    return
+  }
+  // 数据从无到有时容器重新挂载，DOM 引用变化需重新 init
+  if (!riskChart || riskChart.getDom() !== riskChartEl.value) {
+    riskChart?.dispose()
+    riskChart = echarts.init(riskChartEl.value)
+  }
   const o = overview.value
   const low = o?.lowRiskCount || 0
   const medium = o?.mediumRiskCount || 0
@@ -632,18 +664,29 @@ function goExplanation(row) {
 }
 
 /* ---------------- 生命周期 ---------------- */
+// 首页状态轮询间隔：静默同步 Manager /status，与服务中心状态保持一致
+const STATUS_POLL_MS = 5000
+let statusTimer = null
+
 onMounted(async () => {
-  refreshServices()
-  loadHighRisk()
-  // loadTrend 内部会在数据到达后自行重绘趋势图
-  await Promise.all([loadOverview(), loadTrend()])
-  await nextTick()
-  if (hasRiskData.value) renderRiskChart()
+  // resize 监听必须在首个 await 前同步注册：若注册放在异步回调之后，
+  // 接口慢于用户离开页面时 onBeforeUnmount 先执行，监听器会永久泄漏
   window.addEventListener('resize', handleResize)
+  refreshServices()
+  // 首页状态自动跟随服务中心：定时静默同步 Manager 状态（弹窗启停、
+  // 命令行启停、服务崩溃都会被捕获），静默模式不闪「检测中」避免曲线抖动
+  statusTimer = window.setInterval(() => refreshServices(true), STATUS_POLL_MS)
+  loadHighRisk()
+  // loadTrend/loadOverview 内部会在数据到达后自行重绘图表
+  await Promise.all([loadOverview(), loadTrend()])
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
+  if (statusTimer) {
+    clearInterval(statusTimer)
+    statusTimer = null
+  }
   riskChart?.dispose()
   trendChart?.dispose()
   riskChart = null
@@ -725,6 +768,15 @@ onBeforeUnmount(() => {
   color: #6b7794;
 }
 
+.dash-hero__actions {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
 .dash-hero__btn {
   position: relative;
   z-index: 1;
@@ -737,6 +789,18 @@ onBeforeUnmount(() => {
   background: rgba(255, 255, 255, 0.92);
   font-weight: 500;
   box-shadow: 0 4px 12px rgba(46, 107, 255, 0.14);
+}
+
+/* 服务管理主按钮：品牌蓝填充 */
+.dash-hero__btn--primary {
+  border-color: transparent;
+  color: #ffffff;
+  background: linear-gradient(135deg, #1677ff 0%, #3a86ff 100%);
+  box-shadow: 0 5px 14px rgba(22, 119, 255, 0.28);
+}
+
+.dash-hero__btn--primary:hover {
+  background: linear-gradient(135deg, #0f66e6 0%, #2f7af2 100%);
 }
 
 .dash-hero__btn:hover {

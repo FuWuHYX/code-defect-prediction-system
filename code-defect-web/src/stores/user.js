@@ -75,7 +75,12 @@ export const useUserStore = defineStore('user', {
           return res.data
         }
       } catch (e) {
-        this.logout()
+        // 仅确认登录态失效（401/业务 401）才清除本地登录信息；
+        // 网络抖动、超时、5xx 等临时错误保留登录态，避免误登出
+        const status = e?.response?.status
+        if (status === 401 || e?.code === 401) {
+          this.logout()
+        }
       }
       return null
     },

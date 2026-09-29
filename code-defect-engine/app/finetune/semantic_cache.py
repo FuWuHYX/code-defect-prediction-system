@@ -13,6 +13,7 @@
 """
 
 import hashlib
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -156,6 +157,26 @@ def build_frozen_encoder(model_dir=CODEBERT_LOCAL_DIR, max_length=None):
     return encoder
 
 
+# 进程级共享编码器：在线预测对未命中缓存的 Commit 需要即时编码，
+# CodeBERT 全量加载数秒~数十秒，必须复用而不是随请求重建。
+_shared_encoder = None
+_shared_encoder_lock = threading.Lock()
+
+
+def get_shared_frozen_encoder():
+    """惰性加载一次冻结 CodeBERT 编码器并在进程内复用（双重检查加锁）。
+
+    已 eval + 全参冻结，仅做前向推理，多线程并发调用安全；
+    训练/测试通过 encoder= 显式注入的路径不受影响。
+    """
+    global _shared_encoder
+    if _shared_encoder is None:
+        with _shared_encoder_lock:
+            if _shared_encoder is None:
+                _shared_encoder = build_frozen_encoder()
+    return _shared_encoder
+
+
 def get_or_generate_embeddings(
     samples,
     encoder=None,
@@ -182,7 +203,7 @@ def get_or_generate_embeddings(
 
     if miss_idx:
         if encoder is None:
-            encoder = build_frozen_encoder()
+            encoder = get_shared_frozen_encoder()
         miss_texts = [samples[i].text for i in miss_idx]
         logger.info("frozen embedding compute: miss=%d hit=%d", len(miss_idx), stats.cache_hit)
         matrix = encoder.encode(miss_texts, batch_size=batch_size)

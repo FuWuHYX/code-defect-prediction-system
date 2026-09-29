@@ -21,7 +21,15 @@ client = TestClient(app)
 
 TEST_TOKEN = "unit-test-engine-internal-token"
 
-PREDICT_BODY = {"commit_hash": "a" * 40}
+# 鉴权探针：模拟端点 /api/engine/predict 已下线，为中间件测试在真实 app 上
+# 注册一个无副作用的轻量 POST 路由，验证「鉴权拦截 → 放行」行为。
+PROBE_PATH = "/api/engine/_auth_probe"
+PROBE_BODY = {"commit_hash": "a" * 40}
+
+
+@app.post(PROBE_PATH)
+def _auth_probe():
+    return {"code": 200, "message": "ok", "data": {"commit_hash": PROBE_BODY["commit_hash"]}}
 
 
 @pytest.fixture
@@ -32,7 +40,7 @@ def auth_enabled(monkeypatch):
 
 
 def test_missing_token_returns_401_engine_unauthorized(auth_enabled):
-    resp = client.post("/api/engine/predict", json=PREDICT_BODY)
+    resp = client.post(PROBE_PATH, json=PROBE_BODY)
 
     assert resp.status_code == 401
     body = resp.json()
@@ -43,8 +51,8 @@ def test_missing_token_returns_401_engine_unauthorized(auth_enabled):
 
 def test_wrong_token_returns_401(auth_enabled):
     resp = client.post(
-        "/api/engine/predict",
-        json=PREDICT_BODY,
+        PROBE_PATH,
+        json=PROBE_BODY,
         headers={ENGINE_TOKEN_HEADER: "not-the-right-token"},
     )
 
@@ -54,8 +62,8 @@ def test_wrong_token_returns_401(auth_enabled):
 
 def test_correct_token_passes_through(auth_enabled):
     resp = client.post(
-        "/api/engine/predict",
-        json=PREDICT_BODY,
+        PROBE_PATH,
+        json=PROBE_BODY,
         headers={ENGINE_TOKEN_HEADER: TEST_TOKEN},
     )
 
@@ -76,7 +84,7 @@ def test_auth_disabled_when_token_not_configured(monkeypatch):
     """未配置 ENGINE_INTERNAL_TOKEN：不拦截（仅本地开发）。"""
     monkeypatch.setattr(settings, "INTERNAL_TOKEN", "")
 
-    resp = client.post("/api/engine/predict", json=PREDICT_BODY)
+    resp = client.post(PROBE_PATH, json=PROBE_BODY)
 
     assert resp.status_code == 200
     assert resp.json()["code"] == 200

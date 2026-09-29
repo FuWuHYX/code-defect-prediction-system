@@ -1,6 +1,7 @@
 package com.codedefect.server.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.codedefect.server.common.PageResult;
 import com.codedefect.server.entity.SysUser;
@@ -23,6 +24,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -191,21 +194,27 @@ class UserServiceImplTest {
     }
 
     @Test
-    @DisplayName("个人资料修改：只更新昵称/邮箱，role 不受影响")
+    @DisplayName("个人资料修改：条件 set 更新（未传字段不产生 set 项），DTO 无 role 字段")
     void updateProfileDoesNotTouchRole() {
         when(sysUserMapper.selectById(2L)).thenReturn(dbUser(2L));
         when(sysUserMapper.selectOne(any())).thenReturn(null);
-        when(sysUserMapper.updateById(any())).thenReturn(1);
+        when(sysUserMapper.update(isNull(), any())).thenReturn(1);
 
         ProfileUpdateRequest req = new ProfileUpdateRequest();
         req.setNickname("改后的昵称");
         req.setEmail("new-mail@test.com");
         service.updateProfile(2L, req);
 
-        ArgumentCaptor<SysUser> captor = ArgumentCaptor.forClass(SysUser.class);
-        verify(sysUserMapper).updateById(captor.capture());
-        assertNull(captor.getValue().getRole(), "profile 更新不得携带 role");
-        assertEquals("改后的昵称", captor.getValue().getNickname());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<LambdaUpdateWrapper<SysUser>> captor =
+                ArgumentCaptor.forClass(LambdaUpdateWrapper.class);
+        verify(sysUserMapper).update(isNull(), captor.capture());
+        Map<String, Object> params = captor.getValue().getParamNameValuePairs();
+        // 显式传入的昵称/邮箱参与更新；未传的手机号/头像不产生 set 项；
+        // role 不在 ProfileUpdateRequest 中，结构上不可能被该接口修改
+        assertEquals(2, params.size());
+        assertTrue(params.containsValue("改后的昵称"));
+        assertTrue(params.containsValue("new-mail@test.com"));
     }
 
     @Test

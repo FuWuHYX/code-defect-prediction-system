@@ -100,17 +100,20 @@ public class PredictionServiceImpl implements PredictionService {
         } catch (EnginePredictionException e) {
             log.warn("Engine 预测失败 commitId={} code={} msg={}",
                     commitId, e.getErrorCode(), e.getMessage());
-            recordFailedPrediction(commitId, e);
+            recordFailedPrediction(commitId, e.getErrorCode(), e.getMessage());
             throw new BusinessException(500, "AI 引擎预测失败：" + e.getMessage());
         }
 
         if (result.modelId() == null
                 || modelInfoMapper.selectById(result.modelId()) == null) {
-            // 引擎返回的模型在业务库不存在，无法满足 model_id 外键，不写半成品
+            // 引擎返回的模型在业务库不存在，无法以该 model_id 落库；
+            // 仍需落一条 FAILED 记录，避免前端重新加载时展示上一条 SUCCESS 的过期结论
+            recordFailedPrediction(commitId, "MODEL_NOT_REGISTERED",
+                    "引擎返回的模型不存在或未注册：modelId=" + result.modelId());
             throw new BusinessException(500,
                     "引擎返回的模型不存在或未注册：modelId=" + result.modelId());
         }
-        validateProbabilityRange(result);
+        validateProbabilityRange(commitId, result);
 
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         Long predictionId = tx.execute(status -> {
@@ -461,26 +464,42 @@ public class PredictionServiceImpl implements PredictionService {
     }
 
     private void recordFailedPrediction(Long commitId, EnginePredictionException e) {
-        // predict() 已把 Engine 调用移出事务（无外层事务），
-        // 这里用独立短事务提交 FAILED 记录，
-        // 保证“失败也落库、且不伪装成功”的协议不被回滚掉。
+        recordFailedPrediction(commitId, e.getErrorCode(), e.getMessage());
+    }
+
+    /**
+     * 预测失败（Engine 异常或返回数据非法）统一落 FAILED 记录。
+     * predict() 已把 Engine 调用移出事务（无外层事务），
+     * 这里用独立短事务提交 FAILED 记录，
+     * 保证“失败也落库、且不伪装成功”的协议不被回滚掉。
+     */
+    private void recordFailedPrediction(Long commitId, String errorCode, String message) {
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         try {
-            tx.executeWithoutResult(status -> doRecordFailed(commitId, e));
+            tx.executeWithoutResult(status -> doRecordFailed(commitId, errorCode, message));
         } catch (Exception ex) {
             // 失败落库本身不能影响主流程的错误返回
             log.error("FAILED 预测落库异常 commitId={}", commitId, ex);
         }
     }
 
-    private void doRecordFailed(Long commitId, EnginePredictionException e) {
+    private void doRecordFailed(Long commitId, String errorCode, String message) {
         ModelInfo fallback = findFallbackFusionModel();
         if (fallback == null) {
-            log.error("无法记录 FAILED 预测：model_info 中无可用 FUSION 模型 commitId={}",
+            // 无可用 Final Fusion 模型时放宽到任意启用中的模型：
+            // FAILED 记录的 model_id 仅为满足外键约束，不参与任何推理或默认模型选择
+            fallback = modelInfoMapper.selectOne(new LambdaQueryWrapper<ModelInfo>()
+                    .eq(ModelInfo::getStatus, 1)
+                    .orderByDesc(ModelInfo::getIsDefault)
+                    .orderByDesc(ModelInfo::getId)
+                    .last("LIMIT 1"));
+        }
+        if (fallback == null) {
+            log.error("无法记录 FAILED 预测：model_info 中无任何启用中的模型 commitId={}",
                     commitId);
             return;
         }
-        String message = truncate(e.getMessage());
+        String errorMessage = truncate(message);
         PredictionResult existing = findExisting(commitId, fallback.getId());
         PredictionResult entity = new PredictionResult();
         entity.setCommitId(commitId);
@@ -493,7 +512,7 @@ public class PredictionServiceImpl implements PredictionService {
         entity.setThresholdValue(BigDecimal.valueOf(0.5));
         entity.setInferenceTimeMs(null);
         entity.setPredictionStatus(STATUS_FAILED);
-        entity.setErrorMessage(message);
+        entity.setErrorMessage(errorMessage);
 
         Long predictionId;
         if (existing != null) {
@@ -528,7 +547,7 @@ public class PredictionServiceImpl implements PredictionService {
         shapResultMapper.delete(new LambdaQueryWrapper<ShapResult>()
                 .eq(ShapResult::getPredictionId, predictionId));
         log.warn("FAILED 预测已落库 predictionId={} modelId={} errorCode={}",
-                predictionId, fallback.getId(), e.getErrorCode());
+                predictionId, fallback.getId(), errorCode);
     }
 
     private void replaceShapRows(Long predictionId, EngineShap shap) {
@@ -599,7 +618,21 @@ public class PredictionServiceImpl implements PredictionService {
         return fusionModelResolver.resolveDefault();
     }
 
-    private void validateProbabilityRange(EnginePredictionResult r) {
+    /**
+     * 校验 Engine 返回数据的合法性。非法返回即视为本次预测失败，
+     * 与 Engine 异常同样落 FAILED 记录，避免前端重新加载时
+     * 展示上一条 SUCCESS 的过期结论。
+     */
+    private void validateProbabilityRange(Long commitId, EnginePredictionResult r) {
+        try {
+            doValidateProbability(r);
+        } catch (BusinessException e) {
+            recordFailedPrediction(commitId, "INVALID_ENGINE_RESPONSE", e.getMessage());
+            throw e;
+        }
+    }
+
+    private void doValidateProbability(EnginePredictionResult r) {
         double p = r.defectProbability() == null ? Double.NaN : r.defectProbability();
         if (!(p >= 0.0 && p <= 1.0)) {
             throw new BusinessException(500,

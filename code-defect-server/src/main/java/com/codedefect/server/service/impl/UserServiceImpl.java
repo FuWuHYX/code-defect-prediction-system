@@ -1,6 +1,7 @@
 package com.codedefect.server.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.codedefect.server.common.PageResult;
@@ -110,26 +111,29 @@ public class UserServiceImpl implements UserService {
             throw new BusinessException("系统至少需要保留一个启用中的管理员");
         }
 
-        SysUser update = new SysUser();
-        update.setId(id);
-        update.setNickname(request.getNickname());
-        update.setEmail(normalizeEmail(request.getEmail()));
-        update.setPhone(normalizePhone(request.getPhone()));
-        update.setAvatar(request.getAvatar());
+        // 语义：字段未传（null）不修改；显式传空串表示清空
+        // （邮箱/手机号空串经 normalize 归一为 null 落库）。updateById 的
+        // NOT_NULL 策略会跳过 null，无法表达「清空」，故改用显式 set。
+        LambdaUpdateWrapper<SysUser> wrapper = new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, id)
+                .set(request.getNickname() != null, SysUser::getNickname, request.getNickname())
+                .set(request.getEmail() != null, SysUser::getEmail, normalizeEmail(request.getEmail()))
+                .set(request.getPhone() != null, SysUser::getPhone, normalizePhone(request.getPhone()))
+                .set(request.getAvatar() != null, SysUser::getAvatar, request.getAvatar());
         if (request.getGender() != null) {
-            update.setGender(request.getGender());
+            wrapper.set(SysUser::getGender, request.getGender());
         }
         if (StringUtils.hasText(request.getRole())) {
-            update.setRole(request.getRole());
+            wrapper.set(SysUser::getRole, request.getRole());
         }
         if (request.getStatus() != null) {
-            update.setStatus(request.getStatus());
+            wrapper.set(SysUser::getStatus, request.getStatus());
         }
         if (StringUtils.hasText(request.getPassword())) {
             PasswordPolicy.validate(request.getPassword(), "密码");
-            update.setPasswordHash(passwordEncoder.encode(request.getPassword()));
+            wrapper.set(SysUser::getPasswordHash, passwordEncoder.encode(request.getPassword()));
         }
-        sysUserMapper.updateById(update);
+        sysUserMapper.update(null, wrapper);
         return toVO(requireUser(id));
     }
 
@@ -203,17 +207,20 @@ public class UserServiceImpl implements UserService {
         requireEmailFree(request.getEmail(), userId);
         requirePhoneFree(request.getPhone(), userId);
 
-        // 仅允许修改昵称 / 邮箱 / 手机号 / 头像 / 性别，禁止自行修改 role
-        SysUser update = new SysUser();
-        update.setId(userId);
-        update.setNickname(request.getNickname());
-        update.setEmail(normalizeEmail(request.getEmail()));
-        update.setPhone(normalizePhone(request.getPhone()));
-        update.setAvatar(request.getAvatar());
+        // 仅允许修改昵称 / 邮箱 / 手机号 / 头像 / 性别，禁止自行修改 role。
+        // 语义：字段未传（null）不修改；显式传空串表示清空
+        // （邮箱/手机号空串经 normalize 归一为 null 落库）。updateById 的
+        // NOT_NULL 策略会跳过 null，无法表达「清空」，故改用显式 set。
+        LambdaUpdateWrapper<SysUser> wrapper = new LambdaUpdateWrapper<SysUser>()
+                .eq(SysUser::getId, userId)
+                .set(request.getNickname() != null, SysUser::getNickname, request.getNickname())
+                .set(request.getEmail() != null, SysUser::getEmail, normalizeEmail(request.getEmail()))
+                .set(request.getPhone() != null, SysUser::getPhone, normalizePhone(request.getPhone()))
+                .set(request.getAvatar() != null, SysUser::getAvatar, request.getAvatar());
         if (request.getGender() != null) {
-            update.setGender(request.getGender());
+            wrapper.set(SysUser::getGender, request.getGender());
         }
-        sysUserMapper.updateById(update);
+        sysUserMapper.update(null, wrapper);
         return getProfile(userId);
     }
 

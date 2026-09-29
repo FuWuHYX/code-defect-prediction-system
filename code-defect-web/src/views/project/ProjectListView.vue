@@ -116,7 +116,7 @@
           :total="total"
           :layout="paginationLayout"
           background
-          @size-change="loadList"
+          @size-change="handleSizeChange"
           @current-change="loadList"
         />
       </div>
@@ -185,7 +185,17 @@ const query = reactive({
   language: ''
 })
 
+// 请求序号守卫：快速切换分页/筛选时，旧响应后到不得覆盖新数据或提前关闭 loading
+let loadSeq = 0
+
+function handleSizeChange() {
+  // 改变 pageSize 后原页码可能越界（pageCount 收缩），回到第 1 页再加载
+  query.page = 1
+  loadList()
+}
+
 async function loadList() {
+  const seq = ++loadSeq
   loading.value = true
   try {
     const res = await getProjectList({
@@ -195,10 +205,11 @@ async function loadList() {
       status: query.status || undefined,
       language: query.language || undefined
     })
+    if (seq !== loadSeq) return
     tableData.value = res.data.records || []
     total.value = res.data.total || 0
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

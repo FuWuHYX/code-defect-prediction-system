@@ -76,6 +76,12 @@
         </div>
 
         <div class="hero-actions">
+          <el-button v-if="userStore.isAdmin" class="svc-manage-btn" @click="serviceDialogVisible = true">
+            <el-icon :size="14">
+              <Lightning />
+            </el-icon>
+            服务管理
+          </el-button>
           <el-button :loading="loading" @click="loadProfile">
             <el-icon v-if="!loading" :size="14">
               <Refresh />
@@ -278,6 +284,9 @@
         注销账号
       </el-button>
     </section>
+
+    <!-- 服务启动中心（仅管理员） -->
+    <ServiceLauncherDialog v-model="serviceDialogVisible" />
   </div>
 </template>
 
@@ -293,6 +302,7 @@ import {
   Clock,
   Document,
   Histogram,
+  Lightning,
   Link,
   Loading,
   Location,
@@ -303,6 +313,7 @@ import {
   WarningFilled
 } from '@element-plus/icons-vue'
 import { changePassword, deactivateAccount, getProfile, updateProfile, uploadAvatar } from '@/api/auth'
+import ServiceLauncherDialog from '@/components/ServiceLauncherDialog.vue'
 import { avatarColor, avatarInitial, checkPassword, isMobilePhone, passwordStrength } from '@/utils/dict'
 import { useCountUp } from '@/composables/useCountUp'
 import { useUserStore } from '@/stores/user'
@@ -313,6 +324,9 @@ const userStore = useUserStore()
 const loading = ref(false)
 const savingProfile = ref(false)
 const savingPassword = ref(false)
+
+/* 服务启动中心弹窗（仅管理员入口可见） */
+const serviceDialogVisible = ref(false)
 
 const profile = ref({})
 
@@ -520,11 +534,12 @@ async function handleSaveProfile() {
   await profileFormRef.value.validate()
   savingProfile.value = true
   try {
+    // 空串表示清空该字段（后端按「显式传入即更新」处理）；不能用 undefined（JSON 序列化会丢键，导致无法清空）
     const res = await updateProfile({
-      nickname: profileForm.nickname || undefined,
-      email: profileForm.email || undefined,
-      phone: profileForm.phone || undefined,
-      avatar: profileForm.avatar || undefined,
+      nickname: profileForm.nickname,
+      email: profileForm.email,
+      phone: profileForm.phone,
+      avatar: profileForm.avatar,
       gender: profileForm.gender
     })
     if (res.code === 200) {
@@ -814,6 +829,21 @@ async function handleDeactivate() {
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
+}
+
+/* 服务管理按钮：品牌蓝描边主按钮（仅管理员可见） */
+.svc-manage-btn {
+  border-color: #94c2ff;
+  border-radius: 8px;
+  color: #0e6afa;
+  background: #f0f6ff;
+  font-weight: 500;
+}
+
+.svc-manage-btn:hover {
+  border-color: #0e6afa;
+  color: #0e6afa;
+  background: #e4f0ff;
 }
 
 /* ================= 通用卡片 / 竖条标题 ================= */

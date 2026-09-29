@@ -1,0 +1,5 @@
+# 服务控制台 Manager 依赖（安装到 engine 虚拟环境或独立环境均可）
+# pip install -r code-defect-engine/manager/requirements.txt
+fastapi>=0.115
+uvicorn>=0.30
+psutil>=5.9

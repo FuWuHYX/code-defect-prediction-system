@@ -114,6 +114,9 @@ public class SecurityConfig {
                                                 // SZZ 缺陷标注全流程（分析/审核/写回/项目级标签统计）：仅 ADMIN
                                                 .requestMatchers("/api/szz/**")
                                                 .hasRole("ADMIN")
+                                                // 服务编排（启动/重启后端与 AI 引擎进程）：仅 ADMIN
+                                                .requestMatchers("/api/system/services/**")
+                                                .hasRole("ADMIN")
                                                 // 项目增删改 / 单项目同步、解析、扫描 / 操作日志查询与导出：
                                                 // 登录即可，数据归属与「普通用户仅看自己日志」由 Service 层强制收口
                                                 // 预测 / 解释 / 查询等其余业务接口：登录即可（USER 可用）

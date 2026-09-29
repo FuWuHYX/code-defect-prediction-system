@@ -28,17 +28,22 @@ import com.codedefect.server.entity.CommitInfo;
 import com.codedefect.server.entity.FeatureData;
 import com.codedefect.server.entity.ModelInfo;
 import com.codedefect.server.entity.PredictionResult;
+import com.codedefect.server.entity.SysOperationLog;
 import com.codedefect.server.exception.BusinessException;
 import com.codedefect.server.mapper.CommitInfoMapper;
 import com.codedefect.server.mapper.FeatureDataMapper;
 import com.codedefect.server.mapper.ModelInfoMapper;
 import com.codedefect.server.mapper.PredictionResultMapper;
+import com.codedefect.server.security.LoginUser;
+import com.codedefect.server.security.SecurityUtils;
 import com.codedefect.server.service.FusionModelResolver;
 import com.codedefect.server.service.LabelService;
 import com.codedefect.server.service.ModelService;
+import com.codedefect.server.service.OperationLogService;
 import com.codedefect.server.vo.FusionTrainTaskVO;
 import com.codedefect.server.vo.LabelStatsVO;
 import com.codedefect.server.vo.ModelVO;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -94,6 +99,8 @@ public class ModelServiceImpl implements ModelService {
     private final FusionModelResolver fusionModelResolver;
     private final TransactionTemplate transactionTemplate;
     private final EngineFusionTrainClient engineFusionTrainClient;
+    private final OperationLogService operationLogService;
+    private final ObjectMapper objectMapper;
 
     /**
      * synchronized：版本号计算（nextModelVersion）与 Engine 训练、model_info
@@ -288,7 +295,58 @@ public class ModelServiceImpl implements ModelService {
                     "该模型已被 " + refCount + " 条预测记录引用，无法删除，请改用停用");
         }
         modelInfoMapper.deleteById(id);
+        recordDeleteSnapshot(info);
         log.info("模型已物理删除 modelId={} code={}", id, info.getModelCode());
+    }
+
+    /**
+     * 删除后落一条含模型元数据快照的审计记录，保证删除行为可追溯。
+     * 说明：行本身物理删除——model_info 无 is_deleted 列，且
+     * uk_model_code_version 唯一键使得逻辑删除需要 DDL 迁移配合；
+     * 被预测引用/激活中的模型已在此前被拦截，完整性有保障。
+     */
+    private void recordDeleteSnapshot(ModelInfo info) {
+        try {
+            Map<String, Object> snapshot = new LinkedHashMap<>();
+            snapshot.put("id", info.getId());
+            snapshot.put("modelCode", info.getModelCode());
+            snapshot.put("modelName", info.getModelName());
+            snapshot.put("modelType", info.getModelType());
+            snapshot.put("modelVersion", info.getModelVersion());
+            snapshot.put("framework", info.getFramework());
+            snapshot.put("filePath", info.getFilePath());
+            snapshot.put("trainDataset", info.getTrainDataset());
+            snapshot.put("trainSamples", info.getTrainSamples());
+            snapshot.put("precisionScore", info.getPrecisionScore());
+            snapshot.put("recallScore", info.getRecallScore());
+            snapshot.put("f1Score", info.getF1Score());
+            snapshot.put("rocAuc", info.getRocAuc());
+            snapshot.put("prAuc", info.getPrAuc());
+            snapshot.put("isDefault", info.getIsDefault());
+            snapshot.put("status", info.getStatus());
+            snapshot.put("description", info.getDescription());
+            SysOperationLog entity = new SysOperationLog();
+            entity.setOperation("MODEL_DELETE");
+            entity.setModule("MODEL");
+            entity.setBizId(String.valueOf(info.getId()));
+            entity.setRequestMethod("DELETE");
+            entity.setRequestUri("/api/models/" + info.getId());
+            entity.setRequestParams(objectMapper.writeValueAsString(snapshot));
+            entity.setResultStatus("SUCCESS");
+            entity.setOperationTime(LocalDateTime.now());
+            try {
+                LoginUser current = SecurityUtils.getCurrentUser();
+                if (current != null) {
+                    entity.setUserId(current.getUserId());
+                    entity.setUsername(current.getUsername());
+                }
+            } catch (Exception ignored) {
+                // 无登录上下文（如系统任务触发）时审计行留空操作人
+            }
+            operationLogService.record(entity);
+        } catch (Exception e) {
+            log.warn("模型删除快照审计失败 modelId={} reason={}", info.getId(), e.getMessage());
+        }
     }
 
     @Override
@@ -423,12 +481,22 @@ public class ModelServiceImpl implements ModelService {
             log.warn("检测到 {} 条临时测试标签（label_source 为空），已排除出训练集", temporary);
         }
 
+        if (governed.isEmpty()) {
+            return new ArrayList<>();
+        }
+        // 一次性批量取回全部已标注 Commit 的特征数据，避免逐 Commit selectOne 的 N+1 查询
+        Map<Long, FeatureData> featureByCommitId = featureDataMapper.selectList(
+                new LambdaQueryWrapper<FeatureData>()
+                        .in(FeatureData::getCommitId, governed.stream()
+                                .map(CommitInfo::getId).collect(Collectors.toList()))
+                        .eq(FeatureData::getFeatureVersion, featureVersion))
+                .stream()
+                .collect(Collectors.toMap(FeatureData::getCommitId, f -> f, (a, b) -> a));
+
         List<TrainingSampleDTO> samples = new ArrayList<>();
         int missingFeature = 0;
         for (CommitInfo commit : governed) {
-            FeatureData feature = featureDataMapper.selectOne(new LambdaQueryWrapper<FeatureData>()
-                    .eq(FeatureData::getCommitId, commit.getId())
-                    .eq(FeatureData::getFeatureVersion, featureVersion));
+            FeatureData feature = featureByCommitId.get(commit.getId());
             if (feature == null) {
                 missingFeature++;
                 continue;

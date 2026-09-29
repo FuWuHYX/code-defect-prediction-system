@@ -368,12 +368,13 @@ async function handleSave() {
   await formRef.value.validate()
   saving.value = true
   try {
+    // 空串表示清空该字段（后端按「显式传入即更新」处理）；不能用 undefined（JSON 序列化会丢键，导致无法清空）
     const payload = {
       username: form.username,
-      nickname: form.nickname || undefined,
-      email: form.email || undefined,
-      phone: form.phone || undefined,
-      avatar: form.avatar || undefined,
+      nickname: form.nickname,
+      email: form.email,
+      phone: form.phone,
+      avatar: form.avatar,
       gender: form.gender,
       role: form.role,
       status: form.status

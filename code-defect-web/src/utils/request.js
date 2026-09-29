@@ -31,13 +31,18 @@ request.interceptors.request.use(
 )
 
 /* ---------------- 响应拦截器：统一错误处理 ---------------- */
-function redirectToLogin() {
+// 401 去重守卫：首页并行请求同时 401 时，只弹一次提示、跳转一次
+let redirecting = false
+function redirectToLogin(showMessage = true) {
+  if (redirecting) return
+  redirecting = true
   localStorage.removeItem(TOKEN_KEY)
   localStorage.removeItem(USER_KEY)
-  ElMessage.error('登录状态已失效，请重新登录')
+  if (showMessage) ElMessage.error('登录状态已失效，请重新登录')
   const redirect = encodeURIComponent(
     window.location.pathname + window.location.search
   )
+  // 整页跳转后 JS 环境销毁，redirecting 无需复位
   window.location.href = `/login?redirect=${redirect}`
 }
 
@@ -78,21 +83,23 @@ request.interceptors.response.use(
     return Promise.reject(toBizError(res, response.config))
   },
   (error) => {
-    // 静默请求：网络异常 / HTTP 错误状态直接拒绝，不弹全局提示、不跳登录
+    const status = error.response?.status
+
+    // HTTP 401：无论是否 silent 都必须清理登录态并回登录页，
+    // 避免 silent 轮询/健康检查在会话失效后把用户留在死会话页面（silent 仅免提示）
+    if (status === 401) {
+      redirectToLogin(!error.config?.silent)
+      return Promise.reject(error)
+    }
+
+    // 静默请求：网络异常 / HTTP 错误状态直接拒绝，不弹全局提示
     if (error.config?.silent) {
       return Promise.reject(error)
     }
 
-    const status = error.response?.status
-    const message = error.response?.data?.message
-
-    if (status === 401) {
-      // 登录态失效：清理 Token 与用户信息并携带当前路由跳转登录页，登录成功后回跳原页面
-      redirectToLogin()
-      return Promise.reject(error)
-    }
-
-    ElMessage.error(message || error.message || '网络异常，请稍后重试')
+    ElMessage.error(
+      error.response?.data?.message || error.message || '网络异常，请稍后重试'
+    )
     return Promise.reject(error)
   }
 )

@@ -236,11 +236,21 @@
             <el-icon><Right /></el-icon>
             <span class="mono">{{ diffDetail.newFilePath }}</span>
           </div>
-          <pre v-if="diffDetail.diffText" class="diff-viewer"><code><span
-            v-for="(line, idx) in diffLines"
-            :key="idx"
-            :class="diffLineClass(line)"
-          >{{ line }}&#10;</span></code></pre>
+          <template v-if="diffDetail.diffText">
+            <el-alert
+              v-if="diffTruncated"
+              type="warning"
+              :closable="false"
+              show-icon
+              class="diff-truncate-tip"
+              :title="`差异过大，仅展示前 ${DIFF_MAX_LINES} 行；完整内容请查看 Git 仓库`"
+            />
+            <pre class="diff-viewer"><code><span
+              v-for="(line, idx) in diffLines"
+              :key="idx"
+              :class="diffLineClass(line)"
+            >{{ line }}&#10;</span></code></pre>
+          </template>
           <el-empty v-else description="二进制文件无文本差异" :image-size="80" />
         </template>
       </div>
@@ -320,9 +330,18 @@ function displayPath(row) {
   return row.newFilePath || row.oldFilePath || '--'
 }
 
+// 单文件 diff 渲染行数上限：超过后截断展示，避免数千行 diff 把弹窗 DOM 打爆
+const DIFF_MAX_LINES = 5000
+
 const diffLines = computed(() => {
   const text = diffDetail.value.diffText
-  return text ? text.replace(/\n$/, '').split('\n') : []
+  if (!text) return []
+  return text.replace(/\n$/, '').split('\n').slice(0, DIFF_MAX_LINES)
+})
+
+const diffTruncated = computed(() => {
+  const text = diffDetail.value.diffText
+  return Boolean(text) && text.replace(/\n$/, '').split('\n').length > DIFF_MAX_LINES
 })
 
 function diffLineClass(line) {
@@ -344,7 +363,7 @@ async function loadDetail() {
   accessError.value = ''
   try {
     // silent：403/404 由本页渲染结果页，不弹全局 toast；其余错误自行提示
-    const res = await getCommitDetail(commitId, { silent: true })
+    const res = await getCommitDetail(commitId.value, { silent: true })
     detail.value = res.data || {}
     fileList.value = res.data?.files || []
   } catch (e) {
@@ -363,7 +382,7 @@ async function loadDetail() {
 
 async function loadFeatures() {
   try {
-    const res = await getCommitFeatures(commitId)
+    const res = await getCommitFeatures(commitId.value)
     featureData.value = res.data || null
   } catch (e) {
     // 静默接口：404 表示尚未提取，不弹错误
@@ -375,7 +394,7 @@ async function handleExtractFeatures() {
   if (featureLoading.value) return
   featureLoading.value = true
   try {
-    const res = await extractCommitFeatures(commitId)
+    const res = await extractCommitFeatures(commitId.value)
     featureData.value = res.data || null
     ElMessage.success('特征提取完成')
   } finally {
@@ -387,7 +406,7 @@ async function handleParse() {
   if (parsing.value) return
   parsing.value = true
   try {
-    const res = await parseCommitDiff(commitId)
+    const res = await parseCommitDiff(commitId.value)
     detail.value = res.data || {}
     fileList.value = res.data?.files || []
     ElMessage.success(
@@ -535,6 +554,10 @@ loadFeatures()
   margin-bottom: 10px;
   font-size: 12px;
   color: var(--el-color-primary);
+}
+
+.diff-truncate-tip {
+  margin-bottom: 8px;
 }
 
 .diff-viewer {

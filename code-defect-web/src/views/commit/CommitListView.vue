@@ -135,7 +135,7 @@
             :total="total"
             layout="total, sizes, prev, pager, next, jumper"
             background
-            @size-change="loadList"
+            @size-change="handleSizeChange"
             @current-change="loadList"
           />
         </div>
@@ -190,8 +190,18 @@ async function loadProjects() {
   projectOptions.value = res.data.records || []
 }
 
+// 请求序号守卫：快速切换分页/筛选时，旧响应后到不得覆盖新数据或提前关闭 loading
+let loadSeq = 0
+
+function handleSizeChange() {
+  // 改变 pageSize 后原页码可能越界（pageCount 收缩），回到第 1 页再加载
+  query.page = 1
+  loadList()
+}
+
 async function loadList() {
   if (!projectId.value) return
+  const seq = ++loadSeq
   loading.value = true
   accessError.value = ''
   try {
@@ -202,9 +212,11 @@ async function loadList() {
       author: query.author || undefined,
       riskLevel: query.riskLevel || undefined
     }, { silent: true })
+    if (seq !== loadSeq) return
     tableData.value = res.data.records || []
     total.value = res.data.total || 0
   } catch (e) {
+    if (seq !== loadSeq) return
     // 403/404 属于资源访问问题，渲染兜底结果页；其余错误弹全局提示并清空列表
     const status = e?.response?.status
     if (status === 403 || status === 404) {
@@ -215,7 +227,7 @@ async function loadList() {
       ElMessage.error(e?.response?.data?.message || 'Commit 列表加载失败')
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 

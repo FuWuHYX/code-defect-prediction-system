@@ -17,6 +17,7 @@ from typing import Optional
 
 from app.core.config import BASE_DIR
 from app.core.logger import get_logger
+from app.llm.prompt_builder import SYSTEM_PROMPT
 from app.schemas.llm_explain_schema import LlmExplainResponse
 
 logger = get_logger(__name__)
@@ -25,8 +26,11 @@ CACHE_DIR = Path(os.getenv(
     "LLM_EXPLAIN_CACHE_DIR",
     str(BASE_DIR / "results" / "cache" / "llm_explanations"),
 ))
-# 修改 Prompt 结构 / 六段解析口径后需要抬升，防止旧解释串用
+# 缓存格式版本：仅在缓存 payload 结构 / 解析口径变化时抬升。
+# Prompt 文本变化无需手动升版本——system prompt 指纹已参与缓存键，
+# 修改 Prompt 后旧缓存键自动失效，不会串用陈旧解释。
 PROMPT_VERSION = "v1"
+PROMPT_FINGERPRINT = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:8]
 
 
 def _now() -> str:
@@ -34,7 +38,8 @@ def _now() -> str:
 
 
 def cache_key(commit_id: int, model_id: int, top_n: int) -> str:
-    raw = f"{int(commit_id)}|{int(model_id)}|{int(top_n)}|{PROMPT_VERSION}"
+    raw = (f"{int(commit_id)}|{int(model_id)}|{int(top_n)}"
+           f"|{PROMPT_VERSION}|{PROMPT_FINGERPRINT}")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -73,6 +78,7 @@ def save(resp: LlmExplainResponse, top_n: int) -> None:
     payload = {
         "cachedAt": _now(),
         "promptVersion": PROMPT_VERSION,
+        "promptFingerprint": PROMPT_FINGERPRINT,
         "data": resp.model_dump(by_alias=False),
     }
     with open(tmp, "w", encoding="utf-8") as fh:

@@ -12,23 +12,15 @@
 
     <div class="header-right">
       <!-- 高风险预警通知（数据来自 dashboard 最近高风险 Commit，静默轮询） -->
-      <el-popover
-        placement="bottom-end"
-        :width="360"
-        trigger="click"
-        popper-class="notice-popper"
-        @show="handlePanelShow"
-      >
+      <el-popover placement="bottom-end" :width="360" trigger="click" popper-class="notice-popper"
+        @show="handlePanelShow">
         <template #reference>
           <el-tooltip content="高风险预警" placement="bottom">
-            <el-badge
-              :value="unreadCount"
-              :max="99"
-              :hidden="unreadCount === 0"
-              class="notice-badge"
-            >
+            <el-badge :value="unreadCount" :max="99" :hidden="unreadCount === 0" class="notice-badge">
               <el-button text circle class="header-icon-btn">
-                <el-icon :size="18"><Bell /></el-icon>
+                <el-icon :size="18">
+                  <Bell />
+                </el-icon>
               </el-button>
             </el-badge>
           </el-tooltip>
@@ -38,32 +30,16 @@
           <div class="notice-panel__header">
             <div class="notice-panel__title">
               <span>风险预警</span>
-              <el-tag
-                v-if="unreadCount"
-                size="small"
-                type="danger"
-                effect="light"
-                round
-              >{{ unreadCount }} 条未读</el-tag>
+              <el-tag v-if="unreadCount" size="small" type="danger" effect="light" round>{{ unreadCount }} 条未读</el-tag>
             </div>
-            <el-button
-              link
-              type="primary"
-              size="small"
-              :disabled="unreadCount === 0"
-              @click="markAllRead"
-            >全部已读</el-button>
+            <el-button link type="primary" size="small" :disabled="unreadCount === 0"
+              @click="markAllRead">全部已读</el-button>
           </div>
 
           <div v-loading="loadingNotices" class="notice-panel__body">
             <template v-if="notices.length">
-              <div
-                v-for="row in notices"
-                :key="row.commitId"
-                class="notice-item"
-                :class="{ 'is-unread': !readIdSet.has(row.commitId) }"
-                @click="openNotice(row)"
-              >
+              <div v-for="row in notices" :key="row.commitId" class="notice-item"
+                :class="{ 'is-unread': !readIdSet.has(row.commitId) }" @click="openNotice(row)">
                 <span class="notice-item__dot" />
                 <div class="notice-item__main">
                   <p class="notice-item__title">
@@ -79,20 +55,20 @@
                 </div>
                 <div class="notice-item__side">
                   <span class="notice-item__prob">{{ formatPercent(row.defectProbability) }}</span>
-                  <el-icon class="notice-item__arrow"><ArrowRight /></el-icon>
+                  <el-icon class="notice-item__arrow">
+                    <ArrowRight />
+                  </el-icon>
                 </div>
               </div>
             </template>
-            <el-empty
-              v-else-if="!loadingNotices"
-              :image-size="64"
-              description="暂无高风险预警"
-            />
+            <el-empty v-else-if="!loadingNotices" :image-size="64" description="暂无高风险预警" />
           </div>
 
           <div class="notice-panel__footer" @click="goDashboard">
             查看全部高风险 Commit
-            <el-icon><ArrowRight /></el-icon>
+            <el-icon>
+              <ArrowRight />
+            </el-icon>
           </div>
         </div>
       </el-popover>
@@ -101,19 +77,20 @@
 
       <el-dropdown trigger="click">
         <div class="user-info">
-          <el-avatar
-            :size="32"
-            :src="currentUserAvatar"
-            :style="{ background: currentUserAvatarColor }"
-            class="user-avatar"
-          >{{ avatarInitial(userStore.displayName) }}</el-avatar>
+          <el-avatar :size="32" :src="currentUserAvatar" :style="{ background: currentUserAvatarColor }"
+            class="user-avatar">{{ avatarInitial(userStore.displayName) }}</el-avatar>
           <span class="user-name">{{ userStore.displayName }}</span>
-          <el-icon class="user-arrow"><ArrowDown /></el-icon>
+          <el-icon class="user-arrow">
+            <ArrowDown />
+          </el-icon>
         </div>
         <template #dropdown>
           <el-dropdown-menu>
             <el-dropdown-item :icon="HomeFilled" @click="router.push('/dashboard')">
               系统首页
+            </el-dropdown-item>
+            <el-dropdown-item v-if="userStore.isAdmin" :icon="Tools" @click="launcherVisible = true">
+              服务管理
             </el-dropdown-item>
             <el-dropdown-item :icon="UserFilled" @click="router.push('/profile')">
               个人中心
@@ -125,6 +102,9 @@
         </template>
       </el-dropdown>
     </div>
+
+    <!-- 服务启动中心（仅管理员从下拉菜单进入） -->
+    <ServiceLauncherDialog v-model="launcherVisible" />
   </div>
 </template>
 
@@ -140,12 +120,14 @@ import {
   Expand,
   Fold,
   HomeFilled,
-  SwitchButton,
+  Lightning,
+  SwitchButton, Tools,
   UserFilled
 } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
 import { useUserStore } from '@/stores/user'
 import { getHighRiskCommits } from '@/api/dashboard'
+import ServiceLauncherDialog from '@/components/ServiceLauncherDialog.vue'
 import { avatarColor, avatarInitial } from '@/utils/dict'
 
 const route = useRoute()
@@ -155,6 +137,9 @@ const userStore = useUserStore()
 const { sidebarCollapsed: collapsed } = storeToRefs(appStore)
 
 const currentTitle = computed(() => route.meta.title || '代码缺陷预测平台')
+
+/* 服务启动中心弹窗（仅管理员下拉菜单入口） */
+const launcherVisible = ref(false)
 
 /* ---------------- 当前登录用户头像 ----------------
  * 已上传头像：直接显示图片；未设置 / 图片失效：el-avatar 自动回退到昵称首字，

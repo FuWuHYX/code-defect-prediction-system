@@ -12,7 +12,7 @@
 
     <!-- 菜单区域 -->
     <el-scrollbar class="sidebar-scroll">
-      <el-menu :default-active="$route.path" :collapse="collapsed" :collapse-transition="false" router
+      <el-menu :default-active="activeMenu" :collapse="collapsed" :collapse-transition="false" router
         class="sidebar-menu" background-color="transparent" text-color="#b7c2d4" active-text-color="#ffffff">
         <el-menu-item v-for="item in menus" :key="item.path" :index="item.path">
           <el-icon>
@@ -43,6 +43,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { useRoute } from 'vue-router'
 import { storeToRefs } from 'pinia'
 
 import { useAppStore } from '@/stores/app'
@@ -50,6 +51,7 @@ import { useUserStore } from '@/stores/user'
 
 const appStore = useAppStore()
 const userStore = useUserStore()
+const route = useRoute()
 
 const {
   sidebarCollapsed: collapsed
@@ -119,6 +121,24 @@ const menus = computed(() => {
       item.roles.includes(userStore.userInfo.role)
     )
   })
+})
+
+/**
+ * 当前激活菜单：el-menu 按路径精确匹配，详情/子路由
+ * （/projects/:id、/projects/create、/commits/:id 等）与菜单项
+ * /projects、/commits 不相等会导致左侧菜单不高亮。
+ * 这里按路由第一段前缀归入所属模块，无法归类时回退原路径。
+ */
+const activeMenu = computed(() => {
+  // 项目下的 Commit 列表（/projects/:projectId/commits）内容即 Commit 分析，归入 Commit 分析模块
+  if (route.name === 'ProjectCommitList') {
+    return '/commits'
+  }
+
+  const firstSegment = '/' + route.path.split('/')[1]
+  return allMenus.some((item) => item.path === firstSegment)
+    ? firstSegment
+    : route.path
 })
 </script>
 
@@ -449,11 +469,11 @@ const menus = computed(() => {
 }
 
 
-/* 展开 hover */
-.sidebar-menu:not(.el-menu--collapse) :deep(.el-menu-item:hover) {
+/* 展开 hover（排除选中项：点击后未移开时保持品牌蓝高亮，不被 hover 底色覆盖） */
+.sidebar-menu:not(.el-menu--collapse) :deep(.el-menu-item:hover:not(.is-active)) {
 
   background:
-    rgba(58, 116, 211, 0.15) !important;
+    rgba(58, 116, 211, 0.34) !important;
 
   color: #ffffff !important;
 }
@@ -585,11 +605,11 @@ const menus = computed(() => {
 }
 
 
-/* 折叠 hover */
-.sidebar-menu.el-menu--collapse :deep(.el-menu-item:hover) {
+/* 折叠 hover（排除选中项，同展开态） */
+.sidebar-menu.el-menu--collapse :deep(.el-menu-item:hover:not(.is-active)) {
 
   background:
-    rgba(58, 116, 211, 0.17) !important;
+    rgba(58, 116, 211, 0.34) !important;
 
   color: #ffffff !important;
 }
