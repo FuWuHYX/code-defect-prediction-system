@@ -40,6 +40,14 @@ from app.schemas.fusion_predict_schema import (
 from main import app
 
 
+@pytest.fixture(autouse=True)
+def _isolated_llm_cache(tmp_path, monkeypatch):
+    """每个用例隔离 LLM 解释缓存，避免命中磁盘缓存改变 LLM 调用次数。"""
+    from app.llm import explanation_cache
+    monkeypatch.setattr(explanation_cache, "CACHE_DIR",
+                        tmp_path / "llm_cache")
+
+
 VALID_LLM_JSON = {
     "changeSummary": "本次变更重构了用户服务的下单校验逻辑。",
     "riskReason": "结合 SHAP 与 Diff，新增分支较多，可能存在边界条件未覆盖风险。",
@@ -433,6 +441,34 @@ def test_orchestrator_success(monkeypatch):
     assert "不要" in sys_msg or "严禁" in sys_msg
 
 
+def test_orchestrator_cache_hit_skips_llm(monkeypatch):
+    _patch_context(monkeypatch)
+    fake_llm = _FakeLLM(json.dumps(VALID_LLM_JSON, ensure_ascii=False))
+    first = execute_llm_explanation(
+        62, top_n=10, conn=object(), llm_client=fake_llm,
+        prediction_func=lambda cid, top_n, conn=None: _prediction(_shap_block()),
+    )
+    assert first.cached is False
+
+    # 第二次：若再调 LLM 会抛错；命中缓存直接返回且带 cached 标记
+    bomb = _FakeLLM(error=AssertionError("cache hit must not call LLM"))
+    second = execute_llm_explanation(
+        62, top_n=10, conn=object(), llm_client=bomb,
+        prediction_func=lambda cid, top_n, conn=None: _prediction(_shap_block()),
+    )
+    assert second.cached is True
+    assert second.cached_at
+    assert second.change_summary == first.change_summary
+
+    # refresh=True 强制重新调用 LLM 并覆盖缓存
+    again = execute_llm_explanation(
+        62, top_n=10, conn=object(), llm_client=fake_llm,
+        prediction_func=lambda cid, top_n, conn=None: _prediction(_shap_block()),
+        force_refresh=True,
+    )
+    assert again.cached is False
+
+
 def test_orchestrator_prediction_error_propagates(monkeypatch):
     _patch_context(monkeypatch)
 
@@ -537,7 +573,7 @@ def test_http_explain_success(monkeypatch):
 
     monkeypatch.setattr(
         lapi, "execute_llm_explanation",
-        lambda cid, top_n=10: _ok_llm_response(),
+        lambda cid, top_n=10, **kwargs: _ok_llm_response(),
     )
     r = http_client.post("/api/engine/explain/62")
     assert r.status_code == 200
@@ -555,7 +591,7 @@ def test_http_explain_success(monkeypatch):
 def test_http_explain_llm_timeout_envelope(monkeypatch):
     from app.api import llm_explain_api as lapi
 
-    def _raise(cid, top_n=10):
+    def _raise(cid, top_n=10, **kwargs):
         raise LlmTimeoutError(">60s")
 
     monkeypatch.setattr(lapi, "execute_llm_explanation", _raise)
@@ -570,7 +606,7 @@ def test_http_explain_llm_timeout_envelope(monkeypatch):
 def test_http_explain_llm_http500_envelope(monkeypatch):
     from app.api import llm_explain_api as lapi
 
-    def _raise(cid, top_n=10):
+    def _raise(cid, top_n=10, **kwargs):
         raise LlmHttpError("HTTP 500 x", status_code=500)
 
     monkeypatch.setattr(lapi, "execute_llm_explanation", _raise)
@@ -582,7 +618,7 @@ def test_http_explain_llm_http500_envelope(monkeypatch):
 def test_http_explain_json_parse_envelope(monkeypatch):
     from app.api import llm_explain_api as lapi
 
-    def _raise(cid, top_n=10):
+    def _raise(cid, top_n=10, **kwargs):
         raise LlmJsonParseError("缺字段 riskReason")
 
     monkeypatch.setattr(lapi, "execute_llm_explanation", _raise)
@@ -594,7 +630,7 @@ def test_http_explain_json_parse_envelope(monkeypatch):
 def test_http_explain_commit_missing_envelope(monkeypatch):
     from app.api import llm_explain_api as lapi
 
-    def _raise(cid, top_n=10):
+    def _raise(cid, top_n=10, **kwargs):
         raise FusionInferenceError("no commit", error_code="COMMIT_NOT_FOUND")
 
     monkeypatch.setattr(lapi, "execute_llm_explanation", _raise)

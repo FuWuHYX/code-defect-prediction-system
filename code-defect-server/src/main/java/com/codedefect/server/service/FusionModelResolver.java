@@ -36,8 +36,8 @@ import java.util.List;
 @RequiredArgsConstructor
 public class FusionModelResolver {
 
-    /** 合法 Final Fusion 模型 code（与 Engine 常量保持一致） */
-    private static final List<String> FINAL_FUSION_CODES =
+    /** 合法 Final Fusion 模型 code（与 Engine 常量保持一致）；模型激活仅允许该范围内的模型 */
+    public static final List<String> FINAL_FUSION_CODES =
             List.of("FINAL_FUSION_LR", "FINAL_FUSION_XGBOOST");
 
     private static final String MODEL_TYPE_FUSION = "FUSION";
@@ -114,10 +114,10 @@ public class FusionModelResolver {
     }
 
     /**
-     * 文件存在性判定。
+     * 文件存在性判定（模型激活校验与解析选择共用同一份口径）。
      * 绝对路径：直接判断；相对路径：仅当配置了 engine.model-dir 时判断。
      */
-    private boolean modelFileExists(ModelInfo model) {
+    public boolean modelFileExists(ModelInfo model) {
         String filePath = model.getFilePath();
         if (!StringUtils.hasText(filePath)) {
             log.warn("model_info id={} file_path 为空，跳过", model.getId());

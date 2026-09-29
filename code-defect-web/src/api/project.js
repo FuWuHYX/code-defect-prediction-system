@@ -16,9 +16,10 @@ export function getProjectList(params) {
 /**
  * 查询项目详情
  * @param {number|string} id 项目ID
+ * @param {object} [config] Axios 配置（如 { silent: true } 由页面自行处理 403/404）
  */
-export function getProjectDetail(id) {
-  return request.get(`/projects/${id}`)
+export function getProjectDetail(id, config = {}) {
+  return request.get(`/projects/${id}`, config)
 }
 
 /**

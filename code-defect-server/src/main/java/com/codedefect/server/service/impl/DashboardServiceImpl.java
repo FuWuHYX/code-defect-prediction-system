@@ -9,11 +9,14 @@ import java.util.List;
 import java.util.Map;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.codedefect.server.entity.CommitInfo;
 import com.codedefect.server.entity.ModelInfo;
+import com.codedefect.server.entity.Project;
 import com.codedefect.server.mapper.CommitInfoMapper;
 import com.codedefect.server.mapper.DashboardMapper;
 import com.codedefect.server.mapper.ModelInfoMapper;
 import com.codedefect.server.mapper.ProjectMapper;
+import com.codedefect.server.security.DataScopeService;
 import com.codedefect.server.service.DashboardService;
 import com.codedefect.server.service.FusionModelResolver;
 import com.codedefect.server.vo.DashboardOverviewVO;
@@ -54,13 +57,31 @@ public class DashboardServiceImpl implements DashboardService {
     private final ModelInfoMapper modelInfoMapper;
     private final DashboardMapper dashboardMapper;
     private final FusionModelResolver fusionModelResolver;
+    private final DataScopeService dataScopeService;
 
     @Override
     @Transactional(readOnly = true)
     public DashboardOverviewVO getOverview() {
         DashboardOverviewVO vo = new DashboardOverviewVO();
-        vo.setProjectCount(projectMapper.selectCount(null));
-        vo.setCommitCount(commitInfoMapper.selectCount(null));
+
+        // 数据权限：ADMIN 全量（ids=null 不加过滤）；USER 仅自己项目（ids=空列表则所有指标归零）
+        List<Long> visibleProjectIds = dataScopeService.visibleProjectIds();
+        if (visibleProjectIds != null && visibleProjectIds.isEmpty()) {
+            vo.setProjectCount(0L);
+            vo.setCommitCount(0L);
+            vo.setAnalyzedCommitCount(0L);
+            vo.setUnanalyzedCommitCount(0L);
+            vo.setLowRiskCount(0L);
+            vo.setMediumRiskCount(0L);
+            vo.setHighRiskCount(0L);
+            vo.setAverageDefectProbability(0.0);
+            ModelInfo model = resolveDefaultFusionModel();
+            vo.setDefaultModel(model == null ? null : toModelVO(model));
+            return vo;
+        }
+
+        vo.setProjectCount(countProjects(visibleProjectIds));
+        vo.setCommitCount(countCommits(visibleProjectIds));
 
         ModelInfo model = resolveDefaultFusionModel();
         DashboardModelVO modelVO = null;
@@ -72,10 +93,10 @@ public class DashboardServiceImpl implements DashboardService {
 
         if (model != null) {
             modelVO = toModelVO(model);
-            analyzed = orZero(dashboardMapper.countAnalyzedCommits(model.getId()));
+            analyzed = orZero(dashboardMapper.countAnalyzedCommits(model.getId(), visibleProjectIds));
 
             Map<String, Long> riskMap = new HashMap<>();
-            for (Map<String, Object> row : dashboardMapper.selectRiskDistribution(model.getId())) {
+            for (Map<String, Object> row : dashboardMapper.selectRiskDistribution(model.getId(), visibleProjectIds)) {
                 Object level = row.get("risk_level");
                 Object cnt = row.get("cnt");
                 if (level != null && cnt != null) {
@@ -86,7 +107,7 @@ public class DashboardServiceImpl implements DashboardService {
             medium = riskMap.getOrDefault("MEDIUM", 0L);
             high = riskMap.getOrDefault("HIGH", 0L);
 
-            Double avg = dashboardMapper.selectAvgDefectProbability(model.getId());
+            Double avg = dashboardMapper.selectAvgDefectProbability(model.getId(), visibleProjectIds);
             if (avg != null) {
                 avgProbability = avg;
             }
@@ -114,10 +135,15 @@ public class DashboardServiceImpl implements DashboardService {
         LocalDate today = LocalDate.now();
         LocalDate startDate = today.minusDays(safeDays - 1L);
 
-        ModelInfo model = resolveDefaultFusionModel();
+        // USER 无可见项目：直接返回全 0 时间序列，避免空 IN 查询
+        List<Long> visibleProjectIds = dataScopeService.visibleProjectIds();
+        ModelInfo model = visibleProjectIds == null || !visibleProjectIds.isEmpty()
+                ? resolveDefaultFusionModel()
+                : null;
         Map<String, Map<String, Object>> rowsByDate = new HashMap<>();
         if (model != null) {
-            for (Map<String, Object> row : dashboardMapper.selectPredictionTrend(model.getId(), startDate)) {
+            for (Map<String, Object> row : dashboardMapper.selectPredictionTrend(model.getId(), startDate,
+                    visibleProjectIds)) {
                 Object statDate = row.get("stat_date");
                 if (statDate != null) {
                     rowsByDate.put(statDate.toString(), row);
@@ -145,11 +171,32 @@ public class DashboardServiceImpl implements DashboardService {
         if (safeLimit < 1 || safeLimit > MAX_LIMIT) {
             safeLimit = DEFAULT_LIMIT;
         }
+        List<Long> visibleProjectIds = dataScopeService.visibleProjectIds();
+        if (visibleProjectIds != null && visibleProjectIds.isEmpty()) {
+            return List.of();
+        }
         ModelInfo model = resolveDefaultFusionModel();
         if (model == null) {
             return List.of();
         }
-        return dashboardMapper.selectHighRiskCommits(model.getId(), safeLimit);
+        return dashboardMapper.selectHighRiskCommits(model.getId(), safeLimit, visibleProjectIds);
+    }
+
+    private long countProjects(List<Long> visibleProjectIds) {
+        if (visibleProjectIds == null) {
+            // ADMIN：全量（逻辑删除由 MyBatis-Plus 自动过滤）
+            return projectMapper.selectCount(null);
+        }
+        return projectMapper.selectCount(new LambdaQueryWrapper<Project>()
+                .in(Project::getId, visibleProjectIds));
+    }
+
+    private long countCommits(List<Long> visibleProjectIds) {
+        if (visibleProjectIds == null) {
+            return commitInfoMapper.selectCount(null);
+        }
+        return commitInfoMapper.selectCount(new LambdaQueryWrapper<CommitInfo>()
+                .in(CommitInfo::getProjectId, visibleProjectIds));
     }
 
     /**

@@ -28,9 +28,9 @@ public class GlobalExceptionHandler {
      * 业务异常
      */
     @ExceptionHandler(BusinessException.class)
-    public Result<Void> handleBusinessException(BusinessException e) {
+    public Result<Object> handleBusinessException(BusinessException e) {
         log.warn("业务异常：{}", e.getMessage());
-        return Result.fail(e.getCode(), e.getMessage());
+        return Result.fail(e.getCode(), e.getMessage(), e.getData());
     }
 
     /**

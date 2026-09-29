@@ -8,10 +8,16 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.codedefect.server.client.EngineFusionTrainClient;
+import com.codedefect.server.client.EngineFusionTrainClient.EngineFusionTask;
+import com.codedefect.server.client.EngineFusionTrainClient.Step;
 import com.codedefect.server.client.EngineModelClient;
 import com.codedefect.server.client.EngineModelClient.EngineTrainMetrics;
 import com.codedefect.server.client.EngineModelClient.EngineTrainResult;
@@ -21,12 +27,16 @@ import com.codedefect.server.dto.TrainingSampleDTO;
 import com.codedefect.server.entity.CommitInfo;
 import com.codedefect.server.entity.FeatureData;
 import com.codedefect.server.entity.ModelInfo;
+import com.codedefect.server.entity.PredictionResult;
 import com.codedefect.server.exception.BusinessException;
 import com.codedefect.server.mapper.CommitInfoMapper;
 import com.codedefect.server.mapper.FeatureDataMapper;
 import com.codedefect.server.mapper.ModelInfoMapper;
+import com.codedefect.server.mapper.PredictionResultMapper;
+import com.codedefect.server.service.FusionModelResolver;
 import com.codedefect.server.service.LabelService;
 import com.codedefect.server.service.ModelService;
+import com.codedefect.server.vo.FusionTrainTaskVO;
 import com.codedefect.server.vo.LabelStatsVO;
 import com.codedefect.server.vo.ModelVO;
 import lombok.RequiredArgsConstructor;
@@ -72,13 +82,18 @@ public class ModelServiceImpl implements ModelService {
             "HISTORY", new String[]{"xgboost-history", "XGBoost History"},
             "FUSION", new String[]{"xgboost-fusion", "XGBoost Fusion"});
     private static final List<String> COMPARE_GROUPS = List.of("CODE", "HISTORY", "FUSION");
+    private static final String MODEL_TYPE_FUSION = "FUSION";
+    private static final Integer STATUS_ENABLED = 1;
 
     private final CommitInfoMapper commitInfoMapper;
     private final FeatureDataMapper featureDataMapper;
     private final ModelInfoMapper modelInfoMapper;
+    private final PredictionResultMapper predictionResultMapper;
     private final EngineModelClient engineModelClient;
     private final LabelService labelService;
+    private final FusionModelResolver fusionModelResolver;
     private final TransactionTemplate transactionTemplate;
+    private final EngineFusionTrainClient engineFusionTrainClient;
 
     /**
      * synchronized：版本号计算（nextModelVersion）与 Engine 训练、model_info
@@ -136,14 +151,219 @@ public class ModelServiceImpl implements ModelService {
 
     @Override
     public List<ModelVO> list() {
+        Long activeId = currentActiveModelId();
+        Set<Long> referencedIds = loadReferencedModelIds();
         return modelInfoMapper.selectList(new LambdaQueryWrapper<ModelInfo>()
                         .orderByDesc(ModelInfo::getId))
-                .stream().map(this::toVO).toList();
+                .stream().map(info -> toRichVO(info, activeId, referencedIds)).toList();
+    }
+
+    /** 激活上线门禁阈值 */
+    private static final java.math.BigDecimal GATE_MIN_F1 =
+            new java.math.BigDecimal("0.01");
+    private static final java.math.BigDecimal GATE_MIN_ROC_AUC =
+            new java.math.BigDecimal("0.60");
+    private static final int GATE_MIN_TRAIN_SAMPLES = 30;
+
+    @Override
+    public ModelVO activate(Long id) {
+        return activate(id, false);
+    }
+
+    @Override
+    public ModelVO activate(Long id, boolean force) {
+        ModelInfo info = requireModel(id);
+        if (!MODEL_TYPE_FUSION.equals(info.getModelType())
+                || !FusionModelResolver.FINAL_FUSION_CODES.contains(info.getModelCode())) {
+            throw new BusinessException(400,
+                    "仅 Final Fusion 模型（FINAL_FUSION_LR / FINAL_FUSION_XGBOOST）可设为激活");
+        }
+        if (!STATUS_ENABLED.equals(info.getStatus())) {
+            throw new BusinessException(400, "模型已停用，请先启用后再激活");
+        }
+        if (!fusionModelResolver.modelFileExists(info)) {
+            throw new BusinessException(400, "模型文件不存在或已丢失，无法激活");
+        }
+
+        // 上线门禁：指标异常 / 样本过少时要求二次确认（force=true 可覆盖）
+        List<String> gateWarnings = activateGateWarnings(info);
+        if (!gateWarnings.isEmpty() && !force) {
+            throw new BusinessException(412,
+                    "该模型存在上线风险，确认仍要激活请再次提交（force=true）",
+                    Map.of("requireForce", true, "warnings", gateWarnings));
+        }
+
+        // 同范围（合法 Final Fusion）先清零 is_default，再置目标为 1，保证唯一激活
+        transactionTemplate.executeWithoutResult(tx -> {
+            modelInfoMapper.update(null, new LambdaUpdateWrapper<ModelInfo>()
+                    .set(ModelInfo::getIsDefault, 0)
+                    .eq(ModelInfo::getModelType, MODEL_TYPE_FUSION)
+                    .in(ModelInfo::getModelCode, FusionModelResolver.FINAL_FUSION_CODES));
+            ModelInfo patch = new ModelInfo();
+            patch.setId(id);
+            patch.setIsDefault(1);
+            modelInfoMapper.updateById(patch);
+        });
+        log.info("模型激活成功 modelId={} code={} force={} bypassedWarnings={}",
+                id, info.getModelCode(), force, gateWarnings.size());
+        return getById(id);
+    }
+
+    /**
+     * 激活上线门禁检查：
+     * - 训练样本少于 30：评估结果可能不稳定；
+     * - F1 缺失或 ≈ 0 / 精确率或召回率为 0：基本无缺陷识别能力；
+     * - ROC AUC 缺失或低于 0.60：区分度接近随机猜测。
+     * 返回非空风险描述列表时，非 force 激活应被 412 拦下要求二次确认。
+     */
+    private List<String> activateGateWarnings(ModelInfo info) {
+        List<String> warnings = new ArrayList<>();
+        if (info.getTrainSamples() == null) {
+            warnings.add("训练样本数缺失，无法评估模型可信度");
+        } else if (info.getTrainSamples() < GATE_MIN_TRAIN_SAMPLES) {
+            warnings.add("训练样本仅 " + info.getTrainSamples()
+                    + " 条（少于 " + GATE_MIN_TRAIN_SAMPLES + " 条），指标可能不稳定");
+        }
+        java.math.BigDecimal f1 = info.getF1Score();
+        java.math.BigDecimal precision = info.getPrecisionScore();
+        java.math.BigDecimal recall = info.getRecallScore();
+        if (f1 == null) {
+            warnings.add("缺少 F1 指标");
+        } else if (f1.compareTo(GATE_MIN_F1) < 0) {
+            warnings.add("F1=" + f1.stripTrailingZeros().toPlainString()
+                    + "，模型几乎无缺陷识别能力");
+        }
+        if (precision != null && precision.signum() == 0) {
+            warnings.add("精确率为 0，激活后不会给出任何缺陷预警");
+        }
+        if (recall != null && recall.signum() == 0) {
+            warnings.add("召回率为 0，模型无法识别任何缺陷样本");
+        }
+        java.math.BigDecimal auc = info.getRocAuc();
+        if (auc == null) {
+            warnings.add("缺少 ROC AUC 指标");
+        } else if (auc.compareTo(GATE_MIN_ROC_AUC) < 0) {
+            warnings.add("ROC AUC=" + auc.stripTrailingZeros().toPlainString()
+                    + "（低于 " + GATE_MIN_ROC_AUC.stripTrailingZeros().toPlainString()
+                    + "），区分度接近随机猜测");
+        }
+        return warnings;
+    }
+
+    @Override
+    public ModelVO enable(Long id) {
+        ModelInfo info = requireModel(id);
+        if (STATUS_ENABLED.equals(info.getStatus())) {
+            throw new BusinessException(400, "模型已处于启用状态，无需重复启用");
+        }
+        updateStatus(id, STATUS_ENABLED);
+        log.info("模型启用 modelId={} code={}", id, info.getModelCode());
+        return getById(id);
+    }
+
+    @Override
+    public ModelVO disable(Long id) {
+        ModelInfo info = requireModel(id);
+        if (!STATUS_ENABLED.equals(info.getStatus())) {
+            throw new BusinessException(400, "模型已处于停用状态，无需重复停用");
+        }
+        if (id.equals(currentActiveModelId())) {
+            throw new BusinessException(400, "该模型为当前线上激活模型，不可停用；请先激活其他可用模型");
+        }
+        updateStatus(id, 0);
+        log.info("模型停用 modelId={} code={}", id, info.getModelCode());
+        return getById(id);
+    }
+
+    @Override
+    public void delete(Long id) {
+        ModelInfo info = requireModel(id);
+        if (id.equals(currentActiveModelId())) {
+            throw new BusinessException(400, "该模型为当前线上激活模型，不可删除；请先激活其他模型");
+        }
+        Long refCount = predictionResultMapper.selectCount(new LambdaQueryWrapper<PredictionResult>()
+                .eq(PredictionResult::getModelId, id));
+        if (refCount != null && refCount > 0) {
+            throw new BusinessException(400,
+                    "该模型已被 " + refCount + " 条预测记录引用，无法删除，请改用停用");
+        }
+        modelInfoMapper.deleteById(id);
+        log.info("模型已物理删除 modelId={} code={}", id, info.getModelCode());
+    }
+
+    @Override
+    public String startFusionTrain() {
+        try {
+            String taskId = engineFusionTrainClient.startTrain();
+            log.info("Final Fusion 后台训练已启动 taskId={}", taskId);
+            return taskId;
+        } catch (EngineFusionTrainClient.EngineFusionException e) {
+            log.warn("Final Fusion 训练启动失败：{}", e.getMessage());
+            throw new BusinessException("Final Fusion 训练启动失败：" + e.getMessage());
+        }
+    }
+
+    @Override
+    public FusionTrainTaskVO getFusionTrainTask(String taskId) {
+        if (!StringUtils.hasText(taskId)) {
+            throw new BusinessException(400, "训练任务 id 不能为空");
+        }
+        try {
+            return toFusionTaskVO(engineFusionTrainClient.getTask(taskId.trim()));
+        } catch (EngineFusionTrainClient.EngineFusionException e) {
+            log.warn("Final Fusion 训练任务查询失败 taskId={} reason={}", taskId, e.getMessage());
+            // 引擎明确提示"任务不存在"时返回 404，其余按业务错误透传原因
+            if (e.getMessage() != null && e.getMessage().contains("不存在")) {
+                throw new BusinessException(404, e.getMessage());
+            }
+            throw new BusinessException("Final Fusion 训练任务查询失败：" + e.getMessage());
+        }
+    }
+
+    private FusionTrainTaskVO toFusionTaskVO(EngineFusionTask t) {
+        List<FusionTrainTaskVO.Step> steps = t.steps() == null ? List.of()
+                : t.steps().stream()
+                        .map((Step s) -> new FusionTrainTaskVO.Step(
+                                s.key(), s.label(), s.status()))
+                        .collect(Collectors.toList());
+        return new FusionTrainTaskVO(
+                t.taskId(), t.status(), t.stage(), t.percent(), t.message(),
+                steps, t.stats(), t.result(), t.error(),
+                t.startedAt(), t.updatedAt(), t.finishedAt());
     }
 
     // ---------------------------------------------------------------
     // 内部方法
     // ---------------------------------------------------------------
+
+    private ModelInfo requireModel(Long id) {
+        ModelInfo info = modelInfoMapper.selectById(id);
+        if (info == null) {
+            throw new BusinessException(404, "模型不存在或已被删除");
+        }
+        return info;
+    }
+
+    private Long currentActiveModelId() {
+        ModelInfo active = fusionModelResolver.resolveDefault();
+        return active == null ? null : active.getId();
+    }
+
+    private void updateStatus(Long id, Integer status) {
+        ModelInfo patch = new ModelInfo();
+        patch.setId(id);
+        patch.setStatus(status);
+        modelInfoMapper.updateById(patch);
+    }
+
+    /** 一次性加载全部被 prediction_result 引用的 model_id（预测结果量级有限，取单列即可）。 */
+    private Set<Long> loadReferencedModelIds() {
+        return predictionResultMapper.selectList(new LambdaQueryWrapper<PredictionResult>()
+                        .select(PredictionResult::getModelId))
+                .stream()
+                .map(PredictionResult::getModelId)
+                .collect(Collectors.toSet());
+    }
 
     /** 训练上下文：样本只组装一次，保证三组实验数据一致 */
     private record TrainContext(List<TrainingSampleDTO> samples, String featureVersion,
@@ -235,13 +455,18 @@ public class ModelServiceImpl implements ModelService {
      */
     private void checkSamples(List<TrainingSampleDTO> samples) {
         if (samples.isEmpty()) {
-            throw new BusinessException("训练失败：有效标注样本不足（无已治理标签且含特征数据的Commit）");
+            throw new BusinessException("训练失败：有效标注样本不足（无含合法 label_source 标签且含特征数据的 Commit），"
+                    + "请管理员先在「项目详情 → 缺陷标注」完成 SZZ 标注");
         }
         long positive = samples.stream().filter(s -> Integer.valueOf(1).equals(s.label())).count();
         long negative = samples.stream().filter(s -> Integer.valueOf(0).equals(s.label())).count();
         if (positive == 0 || negative == 0) {
+            String hint = positive == 0
+                    ? "当前没有缺陷正样本（defect_label=1），请先在「项目详情 → 缺陷标注」运行 SZZ 并审核写入"
+                    : "当前没有正常负样本（defect_label=0），请先同步并标注正常 Commit";
             throw new BusinessException(
-                    String.format("训练失败：缺少正样本或负样本（positive=%d, negative=%d）", positive, negative));
+                    String.format("训练失败：缺少正样本或负样本（positive=%d, negative=%d）。%s",
+                            positive, negative, hint));
         }
     }
 
@@ -415,7 +640,15 @@ public class ModelServiceImpl implements ModelService {
         if (info == null) {
             throw new BusinessException(404, "模型不存在或已被删除");
         }
-        return toVO(info);
+        return toRichVO(info, currentActiveModelId(), loadReferencedModelIds());
+    }
+
+    private ModelVO toRichVO(ModelInfo info, Long activeId, Set<Long> referencedIds) {
+        ModelVO vo = toVO(info);
+        vo.setIsActivated(activeId != null && activeId.equals(info.getId()));
+        vo.setReferenced(referencedIds.contains(info.getId()));
+        vo.setFileExists(fusionModelResolver.modelFileExists(info));
+        return vo;
     }
 
     private ModelVO toVO(ModelInfo info) {

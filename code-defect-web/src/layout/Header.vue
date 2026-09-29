@@ -278,7 +278,7 @@ async function handleLogout() {
     cancelButtonText: '取消',
     type: 'warning'
   })
-  userStore.logout()
+  await userStore.logoutRemote()
   router.push('/login')
 }
 

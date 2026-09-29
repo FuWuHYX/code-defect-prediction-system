@@ -25,6 +25,14 @@ export function register(data) {
 }
 
 /**
+ * 登出（JWT 无状态，服务端仅记录审计日志；前端随后清除本地登录态）
+ * POST /api/auth/logout
+ */
+export function logout() {
+  return request.post("/auth/logout");
+}
+
+/**
  * 用户名可用性实时检测（公开接口）
  * GET /api/auth/check-username?username=xxx
  * @returns {Promise<{code:number, data:{available:boolean}}>}

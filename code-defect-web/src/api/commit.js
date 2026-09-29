@@ -21,9 +21,10 @@ export function parseProjectCommits(projectId, data = {}) {
  * 分页查询项目 Commit 列表
  * @param {number|string} projectId 项目ID
  * @param {{ page?: number, size?: number, keyword?: string, author?: string, riskLevel?: string }} params
+ * @param {object} [config] Axios 配置（如 { silent: true } 由页面自行处理 403/404）
  */
-export function getProjectCommits(projectId, params) {
-  return request.get(`/projects/${projectId}/commits`, { params })
+export function getProjectCommits(projectId, params, config = {}) {
+  return request.get(`/projects/${projectId}/commits`, { params, ...config })
 }
 
 /**
@@ -40,9 +41,10 @@ export function parseCommitDiff(commitId) {
 /**
  * 查询 Commit 详情：基本信息 + addedLines/deletedLines/changedFiles + 修改文件列表（不含 diffText）
  * @param {number|string} commitId commit_info 主键 ID
+ * @param {object} [config] Axios 配置（如 { silent: true } 由页面自行处理 403/404）
  */
-export function getCommitDetail(commitId) {
-  return request.get(`/commits/${commitId}`)
+export function getCommitDetail(commitId, config = {}) {
+  return request.get(`/commits/${commitId}`, config)
 }
 
 /**

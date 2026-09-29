@@ -68,11 +68,11 @@ class EngineExplanationClientTest {
         EngineExplanationClient client = new EngineExplanationClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?top_n=10&refresh=false"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess(SUCCESS_JSON, MediaType.APPLICATION_JSON));
 
-        EngineExplanationResult r = client.explain(62L, 10);
+        EngineExplanationResult r = client.explain(62L, 10, false);
 
         assertEquals(62L, r.commitId());
         assertEquals(36L, r.modelId());
@@ -104,14 +104,14 @@ class EngineExplanationClientTest {
         EngineExplanationClient client = new EngineExplanationClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?top_n=10&refresh=false"))
                 .andRespond(withSuccess("""
                         {"code":500,"message":"LLM 调用超时（60000ms）",
                          "errorCode":"LLM_TIMEOUT","data":null}
                         """, MediaType.APPLICATION_JSON));
 
         EngineExplanationException ex = assertThrows(
-                EngineExplanationException.class, () -> client.explain(62L, 10));
+                EngineExplanationException.class, () -> client.explain(62L, 10, false));
         assertEquals("LLM_TIMEOUT", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("超时"));
         server.verify();
@@ -124,11 +124,11 @@ class EngineExplanationClientTest {
         EngineExplanationClient client = new EngineExplanationClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?top_n=10&refresh=false"))
                 .andRespond(withServerError());
 
         EngineExplanationException ex = assertThrows(
-                EngineExplanationException.class, () -> client.explain(62L, 10));
+                EngineExplanationException.class, () -> client.explain(62L, 10, false));
         assertEquals("ENGINE_UNAVAILABLE", ex.getErrorCode());
         server.verify();
     }
@@ -140,11 +140,11 @@ class EngineExplanationClientTest {
         EngineExplanationClient client = new EngineExplanationClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/explain/62?top_n=10&refresh=false"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess(SUCCESS_JSON, MediaType.APPLICATION_JSON));
 
-        client.explain(62L, null);
+        client.explain(62L, null, false);
         server.verify();
     }
 }

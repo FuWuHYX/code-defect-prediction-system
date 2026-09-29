@@ -41,6 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -331,9 +332,9 @@ class PredictionServiceImplTest {
         PredictionResult after = explainedRow(700L);
         when(predictionMapper.selectOne(any())).thenReturn(latest, after);
         when(predictionMapper.update(eq(null), any(LambdaUpdateWrapper.class))).thenReturn(1);
-        when(explanationClient.explain(eq(62L), eq(10))).thenReturn(explanationResult());
+        when(explanationClient.explain(eq(62L), eq(10), eq(false))).thenReturn(explanationResult());
 
-        PredictionVO vo = service.generateExplanation(62L, 10);
+        PredictionVO vo = service.generateExplanation(62L, 10, false);
 
         // 返回 VO 携带六段解释
         assertEquals("SUCCESS", vo.getExplanationStatus());
@@ -383,9 +384,9 @@ class PredictionServiceImplTest {
         when(predictionMapper.selectOne(any())).thenReturn(null);
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.generateExplanation(62L, 10));
+                () -> service.generateExplanation(62L, 10, false));
         assertEquals(404, ex.getCode());
-        verify(explanationClient, never()).explain(any(), any());
+        verify(explanationClient, never()).explain(any(), any(), anyBoolean());
         verify(predictionMapper, never()).update(any(), any());
     }
 
@@ -395,9 +396,9 @@ class PredictionServiceImplTest {
                 .thenReturn(predictionRow(700L, 62L, 36L, "FAILED"));
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.generateExplanation(62L, 10));
+                () -> service.generateExplanation(62L, 10, false));
         assertEquals(409, ex.getCode());
-        verify(explanationClient, never()).explain(any(), any());
+        verify(explanationClient, never()).explain(any(), any(), anyBoolean());
     }
 
     @Test
@@ -407,11 +408,11 @@ class PredictionServiceImplTest {
         PredictionResult latest = explainedRow(700L);
         when(predictionMapper.selectOne(any())).thenReturn(latest);
         when(predictionMapper.update(eq(null), any(LambdaUpdateWrapper.class))).thenReturn(1);
-        when(explanationClient.explain(eq(62L), eq(10)))
+        when(explanationClient.explain(eq(62L), eq(10), eq(false)))
                 .thenThrow(new EngineExplanationException("LLM 调用超时", "LLM_TIMEOUT"));
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.generateExplanation(62L, 10));
+                () -> service.generateExplanation(62L, 10, false));
         assertEquals(500, ex.getCode());
         assertTrue(ex.getMessage().contains("LLM 调用超时"));
 
@@ -447,15 +448,15 @@ class PredictionServiceImplTest {
         PredictionResult after = explainedRow(700L);
         when(predictionMapper.selectOne(any())).thenReturn(latest, after, latest, after);
         when(predictionMapper.update(eq(null), any(LambdaUpdateWrapper.class))).thenReturn(1);
-        when(explanationClient.explain(eq(62L), eq(10))).thenReturn(explanationResult());
+        when(explanationClient.explain(eq(62L), eq(10), eq(false))).thenReturn(explanationResult());
 
-        service.generateExplanation(62L, 10);
-        service.generateExplanation(62L, 10);
+        service.generateExplanation(62L, 10, false);
+        service.generateExplanation(62L, 10, false);
 
         // 重复生成：更新同一行两次，绝不新增 prediction_result
         verify(predictionMapper, times(2)).update(eq(null), any(LambdaUpdateWrapper.class));
         verify(predictionMapper, never()).insert(any());
-        verify(explanationClient, times(2)).explain(eq(62L), eq(10));
+        verify(explanationClient, times(2)).explain(eq(62L), eq(10), eq(false));
     }
 
     @Test
@@ -555,6 +556,7 @@ class PredictionServiceImplTest {
                 List.of("测试1", "测试2"),
                 "deepseek", "deepseek-chat", 1820,
                 "{\"changeSummary\":\"变更摘要\"}",
-                true, "git", false, 512, 1, 1, 10);
+                true, "git", false, 512, 1, 1, 10,
+                false, null);
     }
 }

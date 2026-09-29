@@ -25,7 +25,13 @@ from app.szz.git_szz import (
 )
 from app.szz.line_rules import LINE_BLANK, LINE_CODE, LINE_COMMENT, LINE_WS_ONLY
 from app.szz.szz_cache import SzzCache, make_repo_key
-from app.szz.szz_config import LARGE_DELETE_LINES, LABEL_SOURCE_SZZ
+from app.szz.szz_config import (
+    LARGE_DELETE_LINES,
+    LABEL_SOURCE_SZZ,
+    SZZ_BLAME_DETECT_MOVES,
+    SZZ_BLAME_IGNORE_WHITESPACE,
+    SZZ_RENAME_SIMILARITY,
+)
 
 logger = get_logger(__name__)
 
@@ -202,10 +208,22 @@ def run_szz_for_project(
                 large_delete = len(change.deleted) > LARGE_DELETE_LINES
                 blame_path = change.blame_path
                 try:
-                    blame_map = cache.load_blame(parent_hash, blame_path)
+                    blame_map = cache.load_blame(
+                        parent_hash, blame_path,
+                        ignore_whitespace=SZZ_BLAME_IGNORE_WHITESPACE,
+                        detect_moves=SZZ_BLAME_DETECT_MOVES,
+                    )
                     if blame_map is None:
-                        blame_map = blame_parent_file(repo, parent_hash, blame_path)
-                        cache.store_blame(parent_hash, blame_path, blame_map)
+                        blame_map = blame_parent_file(
+                            repo, parent_hash, blame_path,
+                            ignore_whitespace=SZZ_BLAME_IGNORE_WHITESPACE,
+                            detect_moves=SZZ_BLAME_DETECT_MOVES,
+                        )
+                        cache.store_blame(
+                            parent_hash, blame_path, blame_map,
+                            ignore_whitespace=SZZ_BLAME_IGNORE_WHITESPACE,
+                            detect_moves=SZZ_BLAME_DETECT_MOVES,
+                        )
                 except SzzGitError as e:
                     stats["blame_failed"] += len(effective)
                     errors.append({
@@ -365,6 +383,11 @@ def run_szz_for_project(
             "limit": limit, "since": str(since_day) if since_day else None,
             "until": str(until_day) if until_day else None,
             "min_confidence": min_confidence, "force_refresh": force_refresh,
+        },
+        "bszz": {
+            "ignore_whitespace": SZZ_BLAME_IGNORE_WHITESPACE,
+            "detect_moves": SZZ_BLAME_DETECT_MOVES,
+            "rename_similarity": SZZ_RENAME_SIMILARITY,
         },
         "commit_total": stats["commit_total"],
         "bugfix_candidate_count": stats["bugfix_candidate_count"],

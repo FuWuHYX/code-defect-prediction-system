@@ -40,12 +40,19 @@ class SzzCache:
     def _diff_path(self, fix_sha: str) -> Path:
         return SZZ_DIFF_CACHE_DIR / self.repo_key / f"{fix_sha}.json"
 
-    def _blame_path(self, parent_sha: str, file_path: str) -> Path:
+    def _blame_path(self, parent_sha: str, file_path: str,
+                    variant: str = "") -> Path:
         path_hash = hashlib.sha1(file_path.encode("utf-8")).hexdigest()[:16]
+        # variant 隔离不同 blame 算法（-w / -M 开关）的结果，防止旧缓存串用
+        suffix = f"__{variant}" if variant else ""
         return (
             SZZ_BLAME_CACHE_DIR / self.repo_key
-            / f"{parent_sha}__{path_hash}.json"
+            / f"{parent_sha}__{path_hash}{suffix}.json"
         )
+
+    @staticmethod
+    def _blame_variant(ignore_whitespace: bool, detect_moves: bool) -> str:
+        return f"w{int(bool(ignore_whitespace))}m{int(bool(detect_moves))}"
 
     @staticmethod
     def _read_json(path: Path):
@@ -109,8 +116,13 @@ class SzzCache:
         ]
 
     # ---- Blame ----
-    def load_blame(self, parent_sha: str, file_path: str) -> Optional[Dict[int, BlameRecord]]:
-        path = self._blame_path(parent_sha, file_path)
+    def load_blame(
+        self, parent_sha: str, file_path: str,
+        *, ignore_whitespace: bool = True, detect_moves: bool = True,
+    ) -> Optional[Dict[int, BlameRecord]]:
+        path = self._blame_path(
+            parent_sha, file_path,
+            self._blame_variant(ignore_whitespace, detect_moves))
         if self.force_refresh or not path.exists():
             self.stats.blame_miss += 1
             return None
@@ -132,11 +144,18 @@ class SzzCache:
         self.stats.blame_hit += 1
         return records
 
-    def store_blame(self, parent_sha: str, file_path: str,
-                    records: Dict[int, BlameRecord]) -> None:
-        self._write_json(self._blame_path(parent_sha, file_path), {
+    def store_blame(
+        self, parent_sha: str, file_path: str, records: Dict[int, BlameRecord],
+        *, ignore_whitespace: bool = True, detect_moves: bool = True,
+    ) -> None:
+        path = self._blame_path(
+            parent_sha, file_path,
+            self._blame_variant(ignore_whitespace, detect_moves))
+        self._write_json(path, {
             "parent_commit": parent_sha,
             "file_path": file_path,
+            "ignore_whitespace": ignore_whitespace,
+            "detect_moves": detect_moves,
             "lines": {str(r.line): asdict(r) for r in records.values()},
         })
 

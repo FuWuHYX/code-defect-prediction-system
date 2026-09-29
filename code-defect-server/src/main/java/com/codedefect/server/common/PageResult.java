@@ -48,4 +48,11 @@ public class PageResult<T> implements Serializable {
         List<T> records = page.getRecords() == null ? Collections.emptyList() : page.getRecords();
         return new PageResult<>(page.getCurrent(), page.getSize(), page.getTotal(), page.getPages(), records);
     }
+
+    /**
+     * 空分页（数据范围外无可见数据时直接返回，避免无意义查库）。
+     */
+    public static <T> PageResult<T> empty() {
+        return new PageResult<>(1L, 10L, 0L, 0L, Collections.emptyList());
+    }
 }

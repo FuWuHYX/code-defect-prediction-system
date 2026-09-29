@@ -84,7 +84,7 @@ class EnginePredictionClientTest {
         EnginePredictionClient client = new EnginePredictionClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/predict/62?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/predict/62?top_n=10"))
                 .andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess(SUCCESS_JSON, MediaType.APPLICATION_JSON));
 
@@ -116,7 +116,7 @@ class EnginePredictionClientTest {
         EnginePredictionClient client = new EnginePredictionClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/predict/99?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/predict/99?top_n=10"))
                 .andRespond(withSuccess("""
                         {"code":500,"message":"commit_id=99 无法获取 Commit 数据：不存在",
                          "errorCode":"COMMIT_NOT_FOUND","data":null}
@@ -136,7 +136,7 @@ class EnginePredictionClientTest {
         EnginePredictionClient client = new EnginePredictionClient(
                 builder.baseUrl(STUB_BASE_URL).build());
 
-        server.expect(requestTo(STUB_BASE_URL + "/api/engine/predict/62?topN=10"))
+        server.expect(requestTo(STUB_BASE_URL + "/api/engine/predict/62?top_n=10"))
                 .andRespond(withServerError());
 
         EnginePredictionException ex = assertThrows(

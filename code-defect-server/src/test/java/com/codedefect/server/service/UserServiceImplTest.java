@@ -6,15 +6,19 @@ import com.codedefect.server.common.PageResult;
 import com.codedefect.server.entity.SysUser;
 import com.codedefect.server.exception.BusinessException;
 import com.codedefect.server.mapper.SysUserMapper;
+import com.codedefect.server.security.LoginUser;
 import com.codedefect.server.service.impl.UserServiceImpl;
 import com.codedefect.server.vo.PasswordChangeRequest;
 import com.codedefect.server.vo.ProfileUpdateRequest;
 import com.codedefect.server.vo.UserSaveRequest;
 import com.codedefect.server.vo.UserVO;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
@@ -47,6 +51,16 @@ class UserServiceImplTest {
         sysUserMapper = mock(SysUserMapper.class);
         encoder = new BCryptPasswordEncoder();
         service = new UserServiceImpl(sysUserMapper, encoder);
+        // UserServiceImpl#delete/setStatus 会调用 SecurityUtils.getCurrentUser()，
+        // 用例以 admin(id=1) 身份操作 id=2 用户，须先构造登录上下文
+        LoginUser loginUser = new LoginUser(1L, "admin", LoginUser.ROLE_ADMIN);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(loginUser, null, List.of()));
+    }
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
     }
 
     private SysUser dbUser(Long id) {

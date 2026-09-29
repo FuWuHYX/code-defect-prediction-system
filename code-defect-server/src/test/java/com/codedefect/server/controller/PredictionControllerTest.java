@@ -1,18 +1,23 @@
 package com.codedefect.server.controller;
 
+import com.codedefect.server.entity.CommitInfo;
 import com.codedefect.server.exception.BusinessException;
 import com.codedefect.server.service.PredictionService;
 import com.codedefect.server.exception.GlobalExceptionHandler;
+import com.codedefect.server.security.DataScopeService;
 import com.codedefect.server.vo.PredictionShapVO;
 import com.codedefect.server.vo.PredictionVO;
 import com.codedefect.server.vo.ShapContributionVO;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
 
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -23,14 +28,22 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * {@link PredictionController} 轻量 Web 层测试（不启动容器 / 不加载 Security）。
+ * 数据范围服务 {@link DataScopeService} 以 mock 放行（默认视为可访问）。
  */
 class PredictionControllerTest {
 
     private final PredictionService predictionService = mock(PredictionService.class);
+    private final DataScopeService dataScopeService = mock(DataScopeService.class);
     private final MockMvc mockMvc = MockMvcBuilders
-            .standaloneSetup(new PredictionController(predictionService))
+            .standaloneSetup(new PredictionController(predictionService, dataScopeService))
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
+
+    @BeforeEach
+    void setUp() {
+        // 默认所有 commitId 归属校验通过
+        when(dataScopeService.requireCommitAccess(anyLong())).thenReturn(new CommitInfo());
+    }
 
     @Test
     void shouldReturnPredictionOnPost() throws Exception {
@@ -111,7 +124,7 @@ class PredictionControllerTest {
         vo.setRiskCode(List.of("UserService.java:88"));
         vo.setModifySuggestion(List.of("建议1"));
         vo.setTestSuggestion(List.of("测试1"));
-        when(predictionService.generateExplanation(eq(62L), eq(10))).thenReturn(vo);
+        when(predictionService.generateExplanation(eq(62L), eq(10), eq(false))).thenReturn(vo);
 
         mockMvc.perform(post("/api/predictions/62/explanation").param("topN", "10"))
                 .andExpect(status().isOk())
@@ -131,7 +144,7 @@ class PredictionControllerTest {
 
     @Test
     void shouldReturnFailedExplanationError() throws Exception {
-        when(predictionService.generateExplanation(eq(62L), any()))
+        when(predictionService.generateExplanation(eq(62L), any(), anyBoolean()))
                 .thenThrow(new BusinessException(500, "AI 解释生成失败：LLM 调用超时"));
 
         mockMvc.perform(post("/api/predictions/62/explanation"))

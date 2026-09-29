@@ -2,6 +2,7 @@ package com.codedefect.server.client;
 
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
@@ -66,14 +67,20 @@ public class EngineClient {
     }
 
     private EngineHealth down() {
-        return new EngineHealth(SERVICE_NAME, STATUS_DOWN);
+        // 引擎不可达时 LLM 增强状态不可知，按未配置降级，避免前端误展示增强入口
+        return new EngineHealth(SERVICE_NAME, STATUS_DOWN, false);
     }
 
     /**
      * 引擎健康数据，对应 FastAPI 返回 data 节点：
-     * {"service": "code-defect-engine", "status": "UP"}
+     * {"service": "code-defect-engine", "status": "UP", "llm_configured": true}
+     * 入参兼容引擎 snake_case（llm_configured），对前端统一输出 camelCase。
      */
-    public record EngineHealth(String service, String status) {
+    public record EngineHealth(
+            String service,
+            String status,
+            @JsonAlias("llm_configured") Boolean llmConfigured) {
+
         @JsonIgnore
         public boolean isUp() {
             return STATUS_UP.equals(status);

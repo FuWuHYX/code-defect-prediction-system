@@ -92,9 +92,17 @@
         <div class="page-card chart-card">
           <div class="page-card-head">
             <div class="chart-head__text">
-              <el-icon :size="50" class="chart-title__icon">
-                <PieChart />
-              </el-icon>
+              <div class="head-refresh" :class="{ 'is-loading': overviewLoading }" title="刷新风险分布数据"
+                @click="loadOverview">
+                <el-icon :size="50" class="chart-title__icon">
+                  <PieChart />
+                </el-icon>
+                <span class="head-refresh__badge">
+                  <el-icon :size="12">
+                    <Refresh />
+                  </el-icon>
+                </span>
+              </div>
               <div class="chart-head__main">
                 <span class="chart-title">风险等级分布</span>
                 <p class="chart-subtitle">基于当前模型对 Commit 的预测结果统计</p>
@@ -116,9 +124,16 @@
         <div class="page-card chart-card">
           <div class="page-card-head">
             <div class="chart-head__text">
-              <el-icon :size="50" class="chart-title__icon">
-                <DataLine />
-              </el-icon>
+              <div class="head-refresh" :class="{ 'is-loading': loadingTrend }" title="刷新预测趋势数据" @click="loadTrend">
+                <el-icon :size="50" class="chart-title__icon chart-title__icon--cyan">
+                  <DataLine />
+                </el-icon>
+                <span class="head-refresh__badge">
+                  <el-icon :size="12">
+                    <Refresh />
+                  </el-icon>
+                </span>
+              </div>
               <div class="chart-head__main">
                 <span class="chart-title">最近预测趋势</span>
                 <p class="chart-subtitle">展示最近一段时间的预测数量和高风险数量变化趋势</p>
@@ -136,13 +151,26 @@
       </el-col>
     </el-row>
 
+    <!-- 第四层：阈值模拟 + 全局 SHAP（只读试算） -->
+    <ModelAnalysisPanel />
+
+    <!-- 第五层：标注漏斗（DB 标签转化 + 管理员 SZZ 审核进度） -->
+    <LabelFunnelPanel />
+
     <!-- 第四层：最近高风险 Commit -->
     <div class="page-card" v-loading="loadingHighRisk">
       <div class="page-card-head">
         <div class="chart-head__text">
-          <el-icon :size="50" class="risk-title__icon">
-            <WarnTriangleFilled />
-          </el-icon>
+          <div class="head-refresh" :class="{ 'is-loading': loadingHighRisk }" title="刷新高风险列表" @click="loadHighRisk">
+            <el-icon :size="50" class="risk-title__icon">
+              <WarnTriangleFilled />
+            </el-icon>
+            <span class="head-refresh__badge">
+              <el-icon :size="12">
+                <Refresh />
+              </el-icon>
+            </span>
+          </div>
           <div class="chart-head__main">
             <span class="risk-title">最近高风险 Commit</span>
             <p class="chart-subtitle">展示模型预测为高风险的 Commit 列表，便于及时关注和处理</p>
@@ -219,11 +247,18 @@
 </template>
 
 <script setup>
+// ECharts 全量单入口引入：此前曾使用 echarts/core + charts/components/renderers
+// 按需注册，但 Vite 8(rolldown) dev 预构建会将子包拆为多个共享 chunk，导致首页
+// 懒加载首屏时 core 注册表单例错乱（registers.registerChartView is not a function）
+// 而白屏；echarts 仅本页使用且已通过 manualChunks 独立懒加载分包，故采用单入口
+// 全量引入以保证 dev/prod 行为一致。
 import * as echarts from 'echarts'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import MetricCard from '@/components/MetricCard.vue'
 import RiskTag from '@/components/RiskTag.vue'
+import ModelAnalysisPanel from './ModelAnalysisPanel.vue'
+import LabelFunnelPanel from './LabelFunnelPanel.vue'
 import { getBackendHealth, getEngineHealth } from '@/api/system'
 import { getDashboardOverview, getHighRiskCommits, getPredictionTrend } from '@/api/dashboard'
 
@@ -237,7 +272,7 @@ const STATUS = {
 }
 
 const services = ref({
-  frontend: STATUS.UP,
+  frontend: STATUS.CHECKING,
   backend: STATUS.CHECKING,
   engine: STATUS.CHECKING
 })
@@ -282,6 +317,8 @@ function resolveStatus(promise) {
 
 async function refreshServices() {
   checking.value = true
+  // 三个服务同时进入检测态，UP 波浪组在结果返回后同一 tick 挂载，保证动画相位一致
+  services.value.frontend = STATUS.CHECKING
   services.value.backend = STATUS.CHECKING
   services.value.engine = STATUS.CHECKING
 
@@ -289,6 +326,8 @@ async function refreshServices() {
     resolveStatus(getBackendHealth()),
     resolveStatus(getEngineHealth())
   ])
+  // 前端页面本身已在浏览器中运行，恒为 UP
+  services.value.frontend = STATUS.UP
   services.value.backend = backendStatus
   services.value.engine = engineStatus
 
@@ -307,9 +346,9 @@ function statusBadgeClass(status) {
   return 'is-checking'
 }
 
-/* 服务卡片迷你趋势线：不规律起伏 + 无缝循环流动（路径首尾同高，双份拼接平移） */
+/* 服务卡片迷你趋势线：标准正弦波浪（等幅等周期）+ 无缝循环流动（首尾同高、水平切线，双份拼接平移） */
 const SPARK_UP =
-  'M0,24 C10,6 16,38 30,26 C42,16 48,2 66,18 C80,32 88,40 104,30 C118,20 124,4 142,14 C158,24 164,40 180,28 C194,18 204,8 220,24'
+  'M0,22 C13.75,4 41.25,4 55,22 C68.75,40 96.25,40 110,22 C123.75,4 151.25,4 165,22 C178.75,40 206.25,40 220,22'
 const SPARK_DOWN =
   'M0,24 H42 L48,24 L53,16 L58,24 H66 L72,24 L80,6 L88,39 L94,24 H112 L118,24 L127,11 L136,31 L142,24 H220'
 const SPARK_CHECKING = 'M0,22 H220'
@@ -525,7 +564,7 @@ function renderTrendChart() {
         { name: '高风险数', icon: 'circle' }
       ]
     },
-    grid: { left: 58, right: 24, top: 28, bottom: 48 },
+    grid: { left: 64, right: 24, top: 28, bottom: 48 },
     xAxis: {
       type: 'category',
       data: dates,
@@ -538,10 +577,13 @@ function renderTrendChart() {
     yAxis: {
       type: 'value',
       min: 0,
-      interval: 0.2,
+      // 纵轴是整数计数：强制最小刻度间隔为 1，让 ECharts 自动生成整数刻度，
+      // 避免此前固定 interval:0.2 产生 0/0.2/0.4… 密集小数标签互相重叠
+      minInterval: 1,
       max: (v) => {
         const m = Math.max(v.max ?? 0, 1)
-        return Math.ceil((m * 1.2) * 5) / 5
+        // 顶部预留约 20% 余量，并向上取整为整数刻度
+        return Math.max(1, Math.ceil(m * 1.2))
       },
       name: '预测数量',
       nameLocation: 'middle',
@@ -992,6 +1034,11 @@ onBeforeUnmount(() => {
   color: #0064fa;
 }
 
+/* 各卡片图标差异化配色 */
+.chart-title__icon--cyan {
+  color: #0fc6c2;
+}
+
 .chart-subtitle {
   margin: 6px 0 0;
   font-size: 12.5px;
@@ -1011,6 +1058,66 @@ onBeforeUnmount(() => {
 /* 胶囊式时间范围切换 */
 .chart-range {
   flex-shrink: 0;
+}
+
+/* 左上角图标热区刷新：悬停浮现角标，加载时旋转 */
+.head-refresh {
+  position: relative;
+  flex-shrink: 0;
+  width: 50px;
+  height: 50px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.head-refresh .chart-title__icon,
+.head-refresh .risk-title__icon {
+  transition: transform 0.15s ease;
+}
+
+.head-refresh:active .chart-title__icon,
+.head-refresh:active .risk-title__icon {
+  transform: scale(0.9);
+}
+
+.head-refresh__badge {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  width: 20px;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1px solid #d9e6ff;
+  color: #0064fa;
+  box-shadow: 0 2px 6px rgba(0, 80, 200, 0.18);
+  opacity: 0;
+  transform: scale(0.6);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  pointer-events: none;
+}
+
+.head-refresh:hover .head-refresh__badge,
+.head-refresh.is-loading .head-refresh__badge {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.head-refresh.is-loading {
+  cursor: wait;
+}
+
+.head-refresh.is-loading .head-refresh__badge .el-icon {
+  animation: head-refresh-spin 0.8s linear infinite;
+}
+
+@keyframes head-refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .chart-range :deep(.el-radio-button__inner) {

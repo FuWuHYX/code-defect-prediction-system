@@ -170,6 +170,16 @@ LARGE_DELETE_LINES = int(os.getenv("SZZ_LARGE_DELETE_LINES", "100"))
 MAX_LINE_LENGTH = int(os.getenv("SZZ_MAX_LINE_LENGTH", "20000"))
 
 # ---------------------------------------------------------------
+# 五-补、B-SZZ 噪声控制（rename / whitespace / move 敏感度）
+# ---------------------------------------------------------------
+# git diff / blame -M 的重命名相似度阈值（百分比，越小越容易判定 rename）
+SZZ_RENAME_SIMILARITY = int(os.getenv("SZZ_RENAME_SIMILARITY", "50"))
+# blame 阶段是否启用行移动检测（-M）：纯重排/搬运导致的行不再误判为新引入
+SZZ_BLAME_DETECT_MOVES = os.getenv("SZZ_BLAME_DETECT_MOVES", "1") != "0"
+# blame 是否忽略空白差异（-w）
+SZZ_BLAME_IGNORE_WHITESPACE = os.getenv("SZZ_BLAME_IGNORE_WHITESPACE", "1") != "0"
+
+# ---------------------------------------------------------------
 # 六、标签来源
 # ---------------------------------------------------------------
 LABEL_SOURCE_SZZ = "SZZ"

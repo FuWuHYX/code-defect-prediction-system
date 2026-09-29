@@ -1,5 +1,8 @@
 <template>
   <div class="page-container" v-loading="loading">
+    <!-- 越权访问他人 Commit（403）/ Commit 不存在（404）的兜底结果页 -->
+    <AccessResult v-if="accessError" :type="accessError" />
+    <template v-else>
     <!-- 1. Commit 基本信息 -->
     <div class="page-card">
       <div class="page-card-header">
@@ -69,7 +72,11 @@
     <div class="page-card">
       <div class="page-card-header">
         <span class="page-card-title">
-          代码特征
+          代码特征 CODE（5 维）
+          <el-tooltip placement="top">
+            <template #content>JIT 缺陷特征（15 维 = 5 维代码特征 CODE + 10 维变更行为特征 HISTORY）</template>
+            <el-icon class="tip-icon"><InfoFilled /></el-icon>
+          </el-tooltip>
           <el-tag v-if="featureData" size="small" type="info" effect="plain" class="version-tag">
             {{ featureData.featureVersion }}
           </el-tag>
@@ -107,7 +114,7 @@
     <!-- 4. 特征分析：变更行为特征 -->
     <div class="page-card">
       <div class="page-card-header">
-        <span class="page-card-title">变更行为特征</span>
+        <span class="page-card-title">变更行为特征 HISTORY（10 维）</span>
         <span class="header-tip">仅基于当前 Commit 之前的历史计算，不包含未来提交</span>
       </div>
       <el-skeleton v-if="featureLoading" :rows="3" animated />
@@ -238,6 +245,7 @@
         </template>
       </div>
     </el-dialog>
+    </template>
   </div>
 </template>
 
@@ -247,6 +255,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back, DataAnalysis, Document, InfoFilled, MagicStick, Right } from '@element-plus/icons-vue'
 import RiskTag from '@/components/RiskTag.vue'
+import AccessResult from '@/components/AccessResult.vue'
 import {
   extractCommitFeatures,
   getCommitDetail,
@@ -266,6 +275,7 @@ watch(commitId, (id) => {
   detail.value = {}
   fileList.value = []
   featureData.value = null
+  accessError.value = ''
   loadDetail()
   loadFeatures()
 })
@@ -274,6 +284,8 @@ const loading = ref(false)
 const parsing = ref(false)
 const detail = ref({})
 const fileList = ref([])
+// 按 ID 加载失败的兜底态：'' 正常 | 'forbidden' 403 无权限 | 'notFound' 404 不存在
+const accessError = ref('')
 
 const featureLoading = ref(false)
 const featureData = ref(null)
@@ -329,10 +341,21 @@ function diffLineClass(line) {
 
 async function loadDetail() {
   loading.value = true
+  accessError.value = ''
   try {
-    const res = await getCommitDetail(commitId)
+    // silent：403/404 由本页渲染结果页，不弹全局 toast；其余错误自行提示
+    const res = await getCommitDetail(commitId, { silent: true })
     detail.value = res.data || {}
     fileList.value = res.data?.files || []
+  } catch (e) {
+    const status = e?.response?.status
+    if (status === 403) {
+      accessError.value = 'forbidden'
+    } else if (status === 404) {
+      accessError.value = 'notFound'
+    } else {
+      ElMessage.error(e?.response?.data?.message || 'Commit 详情加载失败')
+    }
   } finally {
     loading.value = false
   }

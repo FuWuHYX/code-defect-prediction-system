@@ -41,8 +41,9 @@ public class RestClientConfig {
 
     @Bean
     public RestClient engineRestClient(@Value("${engine.base-url}") String engineBaseUrl,
-                                       @Value("${engine.internal-token:}") String internalToken) {
-        return buildClient(engineBaseUrl, READ_TIMEOUT, internalToken);
+                                       @Value("${engine.internal-token:}") String internalToken,
+                                       EngineRequestIdInterceptor requestIdInterceptor) {
+        return buildClient(engineBaseUrl, READ_TIMEOUT, internalToken, requestIdInterceptor);
     }
 
     /**
@@ -50,8 +51,9 @@ public class RestClientConfig {
      */
     @Bean
     public RestClient engineLongRunningRestClient(@Value("${engine.base-url}") String engineBaseUrl,
-                                                  @Value("${engine.internal-token:}") String internalToken) {
-        return buildClient(engineBaseUrl, SYNC_READ_TIMEOUT, internalToken);
+                                                  @Value("${engine.internal-token:}") String internalToken,
+                                                  EngineRequestIdInterceptor requestIdInterceptor) {
+        return buildClient(engineBaseUrl, SYNC_READ_TIMEOUT, internalToken, requestIdInterceptor);
     }
 
     /**
@@ -59,18 +61,23 @@ public class RestClientConfig {
      */
     @Bean
     public RestClient engineSemanticRestClient(@Value("${engine.base-url}") String engineBaseUrl,
-                                               @Value("${engine.internal-token:}") String internalToken) {
-        return buildClient(engineBaseUrl, SEMANTIC_READ_TIMEOUT, internalToken);
+                                               @Value("${engine.internal-token:}") String internalToken,
+                                               EngineRequestIdInterceptor requestIdInterceptor) {
+        return buildClient(engineBaseUrl, SEMANTIC_READ_TIMEOUT, internalToken, requestIdInterceptor);
     }
 
-    private RestClient buildClient(String engineBaseUrl, Duration readTimeout, String internalToken) {
+    private RestClient buildClient(String engineBaseUrl, Duration readTimeout,
+                                   String internalToken,
+                                   EngineRequestIdInterceptor requestIdInterceptor) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(CONNECT_TIMEOUT);
         requestFactory.setReadTimeout(readTimeout);
 
         RestClient.Builder builder = RestClient.builder()
                 .baseUrl(engineBaseUrl)
-                .requestFactory(requestFactory);
+                .requestFactory(requestFactory)
+                // Server→Engine 全链路透传 X-Request-Id（在请求线程内动态读取）
+                .requestInterceptor(requestIdInterceptor);
         if (StringUtils.hasText(internalToken)) {
             builder.defaultHeader(ENGINE_TOKEN_HEADER, internalToken);
         }

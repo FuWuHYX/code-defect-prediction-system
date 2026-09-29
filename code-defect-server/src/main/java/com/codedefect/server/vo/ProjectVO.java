@@ -54,6 +54,9 @@ public class ProjectVO {
     /** 创建用户ID */
     private Long createdBy;
 
+    /** 创建人用户名（created_by 为空时为 null，前端按「系统」展示） */
+    private String creatorName;
+
     /** 创建时间 */
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime createTime;

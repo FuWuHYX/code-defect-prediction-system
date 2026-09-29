@@ -21,7 +21,8 @@ export function getBackendHealth() {
 /**
  * 查询 AI Engine 健康状态（经 Spring Boot 转发 FastAPI）
  * GET /api/system/engine-health
- * @returns {Promise<{code:number,message:string,data:{service:string,status:string}}>}
+ * @returns {Promise<{code:number,message:string,data:{service:string,status:string,llmConfigured:boolean}}>}
+ * llmConfigured：LLM 自然语言解释可选增强是否已配置（仅布尔，不含 Key）
  */
 export function getEngineHealth() {
   return request.get('/system/engine-health', { silent: true })

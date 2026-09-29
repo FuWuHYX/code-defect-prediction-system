@@ -35,6 +35,7 @@ public interface PredictionService {
      *
      * @param commitId Commit 主键
      * @param topN     送入 LLM 的 SHAP JIT 条数（1~15），null 取默认 10
+     * @param refresh  true 跳过引擎侧 LLM 解释缓存强制重新生成
      */
-    PredictionVO generateExplanation(Long commitId, Integer topN);
+    PredictionVO generateExplanation(Long commitId, Integer topN, boolean refresh);
 }

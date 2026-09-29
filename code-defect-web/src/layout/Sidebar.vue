@@ -96,6 +96,11 @@ const allMenus = [
     roles: ['ADMIN']
   },
   {
+    path: '/operation-logs',
+    title: '操作日志',
+    icon: 'Tickets'
+  },
+  {
     path: '/profile',
     title: '个人中心',
     icon: 'User'
@@ -103,7 +108,8 @@ const allMenus = [
 ]
 
 /**
- * 用户管理仅 ADMIN 可见
+ * 仅「用户管理」为 ADMIN 专属菜单
+ * 操作日志对所有登录用户可见（数据范围由后端按角色收口）
  * 其余菜单所有登录用户可见
  */
 const menus = computed(() => {

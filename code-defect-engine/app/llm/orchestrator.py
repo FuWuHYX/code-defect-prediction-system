@@ -25,6 +25,7 @@ from app.fusion.online_predict import (
     MAX_TOP_N,
     execute_online_prediction,
 )
+from app.llm import explanation_cache
 from app.llm.base import LLMClient
 from app.llm.commit_context import load_commit_context
 from app.llm.errors import LlmError
@@ -44,11 +45,16 @@ def execute_llm_explanation(
     conn=None,
     llm_client: Optional[LLMClient] = None,
     prediction_func: Callable = execute_online_prediction,
+    use_cache: bool = True,
+    force_refresh: bool = False,
 ) -> LlmExplainResponse:
     """执行一次 LLM 风险解释。
 
     预测/SHAP 失败抛 FusionInferenceError；LLM 调用/解析失败抛 LlmError。
     prediction_func / llm_client 可注入，便于单测脱离真实模型与网络。
+
+    use_cache=True 时，按 (commit, 模型, top_n, Prompt 版本) 复用历史解释，
+    命中则不调用 LLM；force_refresh=True 跳过读取并覆盖写回缓存。
     """
     if not isinstance(top_n, int) or not (1 <= top_n <= MAX_TOP_N):
         raise FusionInferenceError(
@@ -71,6 +77,18 @@ def execute_llm_explanation(
             max_diff_chars=settings.LLM_MAX_DIFF_CHARS,
             max_file_chars=settings.LLM_MAX_FILE_CHARS,
         )
+
+        # 2.5 缓存命中：同 commit/模型/top_n/Prompt 版本直接复用，不调 LLM
+        if use_cache and not force_refresh:
+            cached = explanation_cache.load(
+                commit_id, prediction.model_id, top_n)
+            if cached is not None:
+                logger.info(
+                    "LLM explanation cache hit commit_id=%s model_id=%s "
+                    "top_n=%s cached_at=%s",
+                    commit_id, prediction.model_id, top_n, cached.cached_at,
+                )
+                return cached
 
         # 3. Prompt
         shap_block = format_shap_context(prediction, top_n)
@@ -104,7 +122,7 @@ def execute_llm_explanation(
         commit_ctx.included_files, commit_ctx.file_count,
     )
 
-    return LlmExplainResponse(
+    response = LlmExplainResponse(
         commit_id=prediction.commit_id,
         model_id=prediction.model_id,
         model_code=prediction.model_code,
@@ -132,3 +150,13 @@ def execute_llm_explanation(
         file_count=commit_ctx.file_count,
         top_n=top_n,
     )
+
+    if use_cache:
+        try:
+            explanation_cache.save(response, top_n)
+        except OSError:
+            # 缓存写失败不影响本次解释返回
+            logger.warning(
+                "LLM explanation cache save failed commit_id=%s", commit_id)
+
+    return response

@@ -26,8 +26,11 @@ import lombok.RequiredArgsConstructor;
  * 角色规则：
  * - /api/users/**（用户管理）仅 ADMIN；
  * - /api/users/profile 与 /api/users/password 任何登录用户可用；
- * - 项目管理写操作（POST/PUT/DELETE /api/projects**）与 Git 同步
- * （POST /api/projects/{id}/sync）仅 ADMIN；
+ * - 全量扫描 POST /api/scan/run 仅 ADMIN（跨所有用户项目的系统级批处理）；
+ * - 项目的新增/编辑/删除、单项目同步/解析/扫描：登录即可，
+ *   数据归属（仅可操作自己创建的项目）统一由 DataScopeService 在接口层收口，
+ *   ADMIN 全量、USER 仅本人；
+ * - 操作审计日志登录即可访问：ADMIN 看全部，USER 仅能看自己的（Service 强制收口）；
  * - 预测 / 解释 / 查询等其余业务接口登录即可（USER 可用）。
  * 401 / 403 统一返回 Result JSON，供前端 Axios 拦截器识别跳转登录页。
  */
@@ -45,6 +48,9 @@ public class SecurityConfig {
                         "/api/auth/check-username",
                         "/api/system/health",
                         "/api/system/engine-health",
+                        // SSE 进度订阅：EventSource 无法携带 Authorization 头，
+                        // 放行后由 AnalysisTaskController 手工校验 query token
+                        "/api/analysis-tasks/*/events",
                         "/doc.html",
                         "/doc.html/**",
                         "/webjars/**",
@@ -82,22 +88,34 @@ public class SecurityConfig {
                                                 .hasAnyRole("ADMIN", "USER")
                                                 // 用户管理：仅 ADMIN
                                                 .requestMatchers("/api/users/**").hasRole("ADMIN")
-                                                // 项目管理写操作（新增/修改/删除）：仅 ADMIN
-                                                .requestMatchers(HttpMethod.POST, "/api/projects").hasRole("ADMIN")
-                                                .requestMatchers(HttpMethod.PUT, "/api/projects/**").hasRole("ADMIN")
-                                                .requestMatchers(HttpMethod.DELETE, "/api/projects/**").hasRole("ADMIN")
-                                                // Git Clone / Pull / Sync（后台重操作）：仅 ADMIN
-                                                .requestMatchers(HttpMethod.POST, "/api/projects/*/sync")
+                                                // 全量自动扫描（跨所有用户项目的批处理入口）：仅 ADMIN
+                                                .requestMatchers(HttpMethod.POST, "/api/scan/run")
                                                 .hasRole("ADMIN")
                                                 // 标签批量清理（破坏性数据操作）：仅 ADMIN
                                                 .requestMatchers(HttpMethod.POST, "/api/labels/cleanup-temporary")
                                                 .hasRole("ADMIN")
-                                                // 模型训练 / 对比实验（触发 Engine 长耗时重操作）：仅 ADMIN
+                                                // 模型训练 / 对比实验 / 激活 / 启停（触发 Engine 重操作或改变线上预测模型）：仅 ADMIN
                                                 .requestMatchers(HttpMethod.POST,
                                                                 "/api/models/train",
                                                                 "/api/models/compare",
-                                                                "/api/models/semantic/train")
+                                                                "/api/models/semantic/train",
+                                                                "/api/models/fusion/train",
+                                                                "/api/models/*/activate",
+                                                                "/api/models/*/enable",
+                                                                "/api/models/*/disable")
                                                 .hasRole("ADMIN")
+                                                // Final Fusion 训练进度查询：训练入口仅 ADMIN，进度同样仅 ADMIN
+                                                .requestMatchers(HttpMethod.GET,
+                                                                "/api/models/fusion/tasks/*")
+                                                .hasRole("ADMIN")
+                                                // 模型物理删除（仅未被预测引用的模型允许）：仅 ADMIN
+                                                .requestMatchers(HttpMethod.DELETE, "/api/models/*")
+                                                .hasRole("ADMIN")
+                                                // SZZ 缺陷标注全流程（分析/审核/写回/项目级标签统计）：仅 ADMIN
+                                                .requestMatchers("/api/szz/**")
+                                                .hasRole("ADMIN")
+                                                // 项目增删改 / 单项目同步、解析、扫描 / 操作日志查询与导出：
+                                                // 登录即可，数据归属与「普通用户仅看自己日志」由 Service 层强制收口
                                                 // 预测 / 解释 / 查询等其余业务接口：登录即可（USER 可用）
                                                 .requestMatchers("/api/**").authenticated()
                                                 .anyRequest().authenticated())

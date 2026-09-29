@@ -1,6 +1,8 @@
 <template>
   <div class="page-container">
-    <div class="page-card form-card">
+    <!-- 编辑态越权（403）/ 项目不存在（404）的兜底结果页 -->
+    <AccessResult v-if="accessError" :type="accessError" />
+    <div v-else class="page-card form-card">
       <div class="page-card-header">
         <span class="page-card-title">{{ isEdit ? '编辑项目' : '新增项目' }}</span>
         <el-button :icon="Back" @click="goBack">返回列表</el-button>
@@ -83,6 +85,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Back } from '@element-plus/icons-vue'
+import AccessResult from '@/components/AccessResult.vue'
 import { getProjectDetail, createProject, updateProject } from '@/api/project'
 import { PROVIDER_OPTIONS, LANGUAGE_OPTIONS } from '@/utils/dict'
 
@@ -92,6 +95,8 @@ const router = useRouter()
 const formRef = ref()
 const loading = ref(false)
 const submitting = ref(false)
+// 编辑态按 ID 加载失败的兜底态：'' 正常 | 'forbidden' 403 无权限 | 'notFound' 404 不存在
+const accessError = ref('')
 
 // 路由含 :id 时为编辑模式
 const isEdit = computed(() => Boolean(route.params.id))
@@ -128,7 +133,8 @@ async function loadDetail() {
   }
   loading.value = true
   try {
-    const res = await getProjectDetail(route.params.id)
+    // silent：403/404 由本页渲染结果页，不弹全局 toast；其余错误自行提示
+    const res = await getProjectDetail(route.params.id, { silent: true })
     Object.assign(form, {
       projectName: res.data.projectName,
       projectKey: res.data.projectKey,
@@ -138,6 +144,15 @@ async function loadDetail() {
       repositoryProvider: res.data.repositoryProvider || 'GIT',
       defaultBranch: res.data.defaultBranch
     })
+  } catch (e) {
+    const status = e?.response?.status
+    if (status === 403) {
+      accessError.value = 'forbidden'
+    } else if (status === 404) {
+      accessError.value = 'notFound'
+    } else {
+      ElMessage.error(e?.response?.data?.message || '项目详情加载失败')
+    }
   } finally {
     loading.value = false
   }

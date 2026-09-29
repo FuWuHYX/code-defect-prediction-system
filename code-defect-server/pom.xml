@@ -56,6 +56,12 @@
             <artifactId>spring-boot-starter-security</artifactId>
         </dependency>
 
+        <!-- AOP（操作审计日志切面） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-aop</artifactId>
+        </dependency>
+
         <!-- JJWT（JWT 生成 / 解析 / 过期校验） -->
         <dependency>
             <groupId>io.jsonwebtoken</groupId>

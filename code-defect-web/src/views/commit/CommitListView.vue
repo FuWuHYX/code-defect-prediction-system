@@ -1,6 +1,8 @@
 <template>
   <div class="page-container">
-    <div class="page-card">
+    <!-- 直访他人项目 Commit 列表（403）/ 项目不存在（404）的兜底结果页 -->
+    <AccessResult v-if="accessError" :type="accessError" />
+    <div v-else class="page-card">
       <div class="page-card-header">
         <span class="page-card-title">Commit 分析列表</span>
         <el-button
@@ -147,6 +149,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Refresh, RefreshRight, Search } from '@element-plus/icons-vue'
+import AccessResult from '@/components/AccessResult.vue'
 import { getProjectList } from '@/api/project'
 import { getProjectCommits, parseProjectCommits } from '@/api/commit'
 import { RISK_LEVEL_OPTIONS, riskLevelMeta } from '@/utils/dict'
@@ -171,6 +174,8 @@ const loading = ref(false)
 const parsing = ref(false)
 const tableData = ref([])
 const total = ref(0)
+// 按项目 ID 加载失败的兜底态：'' 正常 | 'forbidden' 403 无权限 | 'notFound' 404 不存在
+const accessError = ref('')
 
 const query = reactive({
   page: 1,
@@ -188,6 +193,7 @@ async function loadProjects() {
 async function loadList() {
   if (!projectId.value) return
   loading.value = true
+  accessError.value = ''
   try {
     const res = await getProjectCommits(projectId.value, {
       page: query.page,
@@ -195,9 +201,19 @@ async function loadList() {
       keyword: query.keyword || undefined,
       author: query.author || undefined,
       riskLevel: query.riskLevel || undefined
-    })
+    }, { silent: true })
     tableData.value = res.data.records || []
     total.value = res.data.total || 0
+  } catch (e) {
+    // 403/404 属于资源访问问题，渲染兜底结果页；其余错误弹全局提示并清空列表
+    const status = e?.response?.status
+    if (status === 403 || status === 404) {
+      accessError.value = status === 403 ? 'forbidden' : 'notFound'
+      tableData.value = []
+      total.value = 0
+    } else {
+      ElMessage.error(e?.response?.data?.message || 'Commit 列表加载失败')
+    }
   } finally {
     loading.value = false
   }
@@ -220,6 +236,7 @@ watch(routeProjectId, (newId, oldId) => {
   query.keyword = ''
   query.author = ''
   query.riskLevel = ''
+  accessError.value = ''
   loadList()
 })
 

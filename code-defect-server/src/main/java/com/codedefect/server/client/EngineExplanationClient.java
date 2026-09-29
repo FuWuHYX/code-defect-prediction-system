@@ -46,10 +46,12 @@ public class EngineExplanationClient {
      *
      * @throws EngineExplanationException 引擎不可达、协议失败或解释业务失败
      */
-    public EngineExplanationResult explain(Long commitId, Integer topN) {
+    public EngineExplanationResult explain(Long commitId, Integer topN, boolean refresh) {
         int safeTopN = topN == null ? 10 : topN;
-        // 引擎端查询参数为 snake_case：top_n（FastAPI Query 参数名）
-        String uri = EXPLAIN_PATH + commitId + "?top_n=" + safeTopN;
+        // 引擎端查询参数为 snake_case：top_n（FastAPI Query 参数名）；
+        // refresh=true 时引擎跳过 LLM 解释缓存强制重新生成
+        String uri = EXPLAIN_PATH + commitId + "?top_n=" + safeTopN
+                + "&refresh=" + refresh;
         log.info("调用 Engine LLM 解释：{}", uri);
         try {
             EngineExplanationResponse response = restClient.post()
@@ -136,7 +138,9 @@ public class EngineExplanationClient {
             @JsonProperty("originalDiffChars") Integer originalDiffChars,
             @JsonProperty("includedFiles") Integer includedFiles,
             @JsonProperty("fileCount") Integer fileCount,
-            @JsonProperty("topN") Integer topN
+            @JsonProperty("topN") Integer topN,
+            @JsonProperty("cached") Boolean cached,
+            @JsonProperty("cachedAt") String cachedAt
     ) {
     }
 

@@ -12,21 +12,28 @@
     - Docs：ENGINE_DOCS_ENABLED=false 时关闭 /docs /redoc /openapi.json。
 """
 
+import uuid
+
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import api_router
+from app.api.analysis_api import router as internal_analysis_router
+from app.api.fusion_training_api import router as internal_fusion_router
+from app.api.szz_label_api import router as internal_szz_router
 from app.core.config import settings
-from app.core.logger import get_logger, setup_logging
+from app.core.logger import get_logger, request_id_var, setup_logging
 
-# 初始化日志（时间 | 级别 | 模块 | 内容）
+# 初始化日志（时间 | 级别 | 请求ID | 模块 | 内容）
 setup_logging(settings.LOG_LEVEL)
 logger = get_logger(__name__)
 
 # 内部鉴权请求头名（与 Spring Boot 约定一致）
 ENGINE_TOKEN_HEADER = "X-Engine-Token"
+# 链路追踪请求头：Server 透传 / 引擎缺省时生成，并在响应头回写
+REQUEST_ID_HEADER = "X-Request-Id"
 
 # 免内部鉴权的路径：健康检查 + 根路径 + 开启时的 OpenAPI 文档页
 _AUTH_EXEMPT_PATHS = {
@@ -59,6 +66,7 @@ app.add_middleware(
     allow_credentials=bool(settings.ALLOWED_ORIGINS),
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[REQUEST_ID_HEADER],
 )
 
 
@@ -85,8 +93,35 @@ async def verify_internal_token(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def attach_request_id(request: Request, call_next):
+    """链路追踪：透传或生成 X-Request-Id，写入日志上下文并回写响应头。
+
+    Server 调用引擎时透传同一 ID，可在两侧日志按 ID 串联整条调用链。
+    最后注册 → 最外层执行，401 等鉴权拒绝响应也会带上该头。
+    """
+    rid = request.headers.get(REQUEST_ID_HEADER) or uuid.uuid4().hex
+    token = request_id_var.set(rid)
+    try:
+        response = await call_next(request)
+        response.headers[REQUEST_ID_HEADER] = rid
+        return response
+    finally:
+        request_id_var.reset(token)
+
+
 # 注册业务路由：/api/engine/**
 app.include_router(api_router, prefix=settings.API_PREFIX)
+
+# 内部长任务路由（仅 Spring Boot 经 X-Engine-Token 调用，鉴权中间件同样生效）：
+#   /internal/fusion/**  Final Fusion 线上模型 Web 化训练
+#   /internal/szz/**、/internal/labels/**  SZZ 缺陷标注 Web 化
+app.include_router(internal_fusion_router, prefix="/internal",
+                   tags=["内部接口-Final Fusion训练"])
+app.include_router(internal_szz_router, prefix="/internal",
+                   tags=["内部接口-SZZ缺陷标注"])
+app.include_router(internal_analysis_router, prefix="/internal",
+                   tags=["内部接口-模型分析"])
 
 
 @app.get("/", tags=["根路径"], summary="服务信息")

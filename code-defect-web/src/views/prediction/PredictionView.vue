@@ -3,7 +3,10 @@
     <el-alert v-if="!activeCommitId" type="warning" :closable="false" show-icon
       title="未指定 Commit，请输入 commit_info 主键 ID 发起预测，或从 Commit 详情页进入" class="page-alert" />
 
-    <div class="page-card">
+    <!-- 越权访问他人 Commit（403）/ Commit 不存在（404）的兜底结果页 -->
+    <AccessResult v-if="accessError" :type="accessError" />
+
+    <div v-if="!accessError" class="page-card">
       <div class="page-card-header">
         <span class="page-card-title">Final Fusion 缺陷预测</span>
         <div>
@@ -13,13 +16,24 @@
             @click="handlePredict">
             {{ prediction ? '重新预测' : '发起预测' }}
           </el-button>
-          <el-button :icon="View"
+          <!-- LLM 未配置时置灰并说明；预测与 SHAP 不依赖该可选增强 -->
+          <el-tooltip v-if="llmLoaded && !llmConfigured" placement="top"
+            content="AI 自然语言解释为可选增强，需管理员配置 LLM 服务">
+            <span class="disabled-btn-wrap">
+              <el-button :icon="View" disabled>AI 解释</el-button>
+            </span>
+          </el-tooltip>
+          <el-button v-else :icon="View"
             :disabled="!activeCommitId || !prediction || prediction.predictionStatus !== 'SUCCESS'"
             @click="goExplanation">
             AI 解释
           </el-button>
         </div>
       </div>
+
+      <el-alert v-if="llmLoaded && !llmConfigured" type="info" :closable="false" show-icon
+        title="AI 自然语言解释为可选增强，需管理员配置 LLM 服务；不影响缺陷预测与 SHAP 分析"
+        class="page-alert" />
 
       <el-skeleton v-if="loading" :rows="3" animated />
 
@@ -66,7 +80,7 @@
       </template>
     </div>
 
-    <div v-if="prediction && prediction.predictionStatus === 'SUCCESS'" class="page-card">
+    <div v-if="!accessError && prediction && prediction.predictionStatus === 'SUCCESS'" class="page-card">
       <div class="page-card-header">
         <span class="page-card-title">SHAP Top {{ shap?.topN || 10 }} 特征贡献</span>
         <el-tag size="small" type="info">
@@ -80,8 +94,19 @@
       <template v-else-if="shap">
         <el-table :data="shap.contributions" size="small" stripe>
           <el-table-column label="排名" prop="rank" width="70" align="center" sortable />
-          <el-table-column label="特征" prop="featureDisplayName" min-width="170" sortable>
+          <el-table-column prop="featureDisplayName" min-width="210" sortable>
+            <template #header>
+              JIT 缺陷特征（15 维）
+              <el-tooltip placement="top">
+                <template #content>JIT 缺陷特征（15 维 = 5 维代码特征 CODE + 10 维变更行为特征 HISTORY）</template>
+                <el-icon class="th-tip-icon"><InfoFilled /></el-icon>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">
+              <span v-if="featureGroupOf(row.featureName)"
+                :class="featureGroupOf(row.featureName) === 'CODE' ? 'feat-code' : 'feat-history'">
+                {{ featureGroupOf(row.featureName) }}
+              </span>
               {{ row.featureDisplayName }}
               <span class="muted">（{{ row.featureName }}）</span>
             </template>
@@ -120,25 +145,46 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Refresh, View } from '@element-plus/icons-vue'
+import { InfoFilled, Refresh, View } from '@element-plus/icons-vue'
 import RiskTag from '@/components/RiskTag.vue'
+import AccessResult from '@/components/AccessResult.vue'
 import { getLatestPrediction, getPredictionShap, predictCommit } from '@/api/prediction'
 import { shapContributionMeta, shapDirectionMeta } from '@/utils/dict'
+import { useLlmHealth } from '@/composables/useLlmHealth'
 
 const route = useRoute()
 const router = useRouter()
+
+// LLM 可选增强开关（引擎 /health 的 llm_configured）
+const { llmConfigured, llmLoaded, refreshLlmHealth } = useLlmHealth()
+onMounted(refreshLlmHealth)
 
 const routeCommitId = computed(() => route.params.commitId || '')
 const manualCommitId = ref(null)
 const activeCommitId = computed(() => routeCommitId.value || manualCommitId.value)
 
+/**
+ * 15 维 JIT 特征分组（与引擎 app/schemas/model_schema.py FEATURE_NAMES 对齐）：
+ * CODE 5 维 = la/ld/lt/complexity/method_count；HISTORY 10 维 = nf/nd/ns/entropy/nuc/age/ndev/exp/rexp/sexp。
+ * CodeBERT 语义聚合项不属于 JIT 15 维，返回空串不打组标。
+ */
+const CODE_FEATURES = ['la', 'ld', 'lt', 'complexity', 'method_count']
+function featureGroupOf(featureName) {
+  const name = String(featureName || '').toLowerCase()
+  if (CODE_FEATURES.includes(name)) return 'CODE'
+  if (name === 'codebert_semantic_total') return ''
+  return 'HISTORY'
+}
+
 const loading = ref(false)
 const predicting = ref(false)
 const prediction = ref(null)
 const loadError = ref('')
+// 按 ID 加载失败的兜底态：'' 正常 | 'forbidden' 403 无权限 | 'notFound' 404 不存在
+const accessError = ref('')
 const shap = ref(null)
 const shapLoadError = ref('')
 
@@ -171,6 +217,7 @@ async function loadAll(commitId) {
   loading.value = true
   loadError.value = ''
   shapLoadError.value = ''
+  accessError.value = ''
   prediction.value = null
   shap.value = null
   try {
@@ -184,7 +231,13 @@ async function loadAll(commitId) {
       loadError.value = res.message || '暂无预测结果'
     }
   } catch (e) {
-    loadError.value = '暂无预测结果，点击「发起预测」开始'
+    // 403/404 属于资源访问问题，渲染兜底结果页；其余按「暂无预测结果」处理
+    const status = e?.response?.status
+    if (status === 403 || status === 404) {
+      accessError.value = status === 403 ? 'forbidden' : 'notFound'
+    } else {
+      loadError.value = '暂无预测结果，点击「发起预测」开始'
+    }
   } finally {
     loading.value = false
   }
@@ -242,6 +295,7 @@ watch(routeCommitId, (v) => {
     shap.value = null
     loadError.value = ''
     shapLoadError.value = ''
+    accessError.value = ''
   }
 }, { immediate: true })
 </script>
@@ -251,6 +305,12 @@ watch(routeCommitId, (v) => {
   margin-bottom: 16px;
 }
 
+/* disabled 按钮不响应鼠标事件，包裹一层 span 才能让 tooltip 正常触发 */
+.disabled-btn-wrap {
+  display: inline-flex;
+  cursor: not-allowed;
+}
+
 .semantic-box {
   margin-top: 14px;
 }
@@ -258,6 +318,36 @@ watch(routeCommitId, (v) => {
 .muted {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+/* 表头口径提示图标 */
+.th-tip-icon {
+  margin-left: 4px;
+  vertical-align: -2px;
+  color: var(--el-color-info);
+  cursor: help;
+}
+
+/* JIT 15 维行内分组标签：CODE 蓝 / HISTORY 青 */
+.feat-code,
+.feat-history {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.feat-code {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.feat-history {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
 }
 
 .risk-pos {

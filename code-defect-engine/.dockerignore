@@ -1,0 +1,16 @@
+.venv/
+.cache/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+models/
+repositories/
+results/
+data/embeddings/
+data/szz/
+data/finetune/
+tests/
+.env
+*.log

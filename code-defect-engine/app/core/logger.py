@@ -1,16 +1,31 @@
 """基础日志配置。
 
-日志格式包含：时间 | 日志级别 | 模块名称(logger name) | 日志内容。
+日志格式包含：时间 | 日志级别 | 请求ID | 模块名称(logger name) | 日志内容。
+X-Request-Id 由入口中间件写入 contextvar，可贯穿一次 HTTP 调用的全部日志；
+非 HTTP 线程（后台任务）显示 "-"。
 """
 
+import contextvars
 import logging
 import sys
 
-# 时间 | 级别 | 模块 | 内容
-LOG_FORMAT = "%(asctime)s | %(levelname)-8s | %(name)-28s | %(message)s"
+# 时间 | 级别 | 请求ID | 模块 | 内容
+LOG_FORMAT = ("%(asctime)s | %(levelname)-8s | %(request_id)s | "
+              "%(name)-28s | %(message)s")
 DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 _LOGGER_NAME = "code_defect_engine"
+
+# 当前请求 ID（HTTP 中间件 set/reset）
+request_id_var: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "request_id", default="-"
+)
+
+
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = request_id_var.get()
+        return True
 
 
 def setup_logging(level: str = "INFO") -> logging.Logger:
@@ -25,6 +40,8 @@ def setup_logging(level: str = "INFO") -> logging.Logger:
         # 避免被 uvicorn / 重复调用时重复添加 handler
         force=True,
     )
+    for handler in logging.getLogger().handlers:
+        handler.addFilter(_RequestIdFilter())
 
     logger = logging.getLogger(_LOGGER_NAME)
     logger.setLevel(log_level)

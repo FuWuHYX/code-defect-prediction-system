@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { login as loginApi, getCurrentUser } from '@/api/auth'
+import { login as loginApi, getCurrentUser, logout as logoutApi } from '@/api/auth'
 
 const TOKEN_KEY = 'code_defect_token'
 const USER_KEY = 'code_defect_user'
@@ -85,6 +85,18 @@ export const useUserStore = defineStore('user', {
       this.userInfo = { id: null, username: '', nickname: '', role: '' }
       localStorage.removeItem(TOKEN_KEY)
       localStorage.removeItem(USER_KEY)
+    },
+    /**
+     * 主动退出：先通知服务端记录登出审计（失败不阻塞本地清理），再清除登录态。
+     * 注意：401 被动失效时只应调用 logout()，避免循环请求。
+     */
+    async logoutRemote() {
+      try {
+        await logoutApi()
+      } catch (e) {
+        // 网络异常 / 接口失败不影响本地退出
+      }
+      this.logout()
     }
   }
 })

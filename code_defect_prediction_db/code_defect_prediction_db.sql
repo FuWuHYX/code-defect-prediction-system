@@ -367,6 +367,37 @@ CREATE TABLE analysis_task (
   COMMENT='项目代码分析任务表';
 
 -- =========================================================
+-- 10. 操作审计日志表 sys_operation_log
+-- =========================================================
+DROP TABLE IF EXISTS sys_operation_log;
+CREATE TABLE sys_operation_log (
+    id                  BIGINT       PRIMARY KEY AUTO_INCREMENT COMMENT '日志ID',
+    user_id             BIGINT       DEFAULT NULL COMMENT '操作人ID（匿名接口如登录失败时为空）',
+    username            VARCHAR(50)  DEFAULT NULL COMMENT '操作人用户名快照',
+    operation           VARCHAR(50)  NOT NULL COMMENT '操作类型：REGISTER/LOGIN/LOGOUT/PREDICT/LLM_EXPLAIN/PROJECT_SYNC/COMMIT_PARSE/MODEL_TRAIN/MODEL_COMPARE/SEMANTIC_TRAIN/MANUAL_SCAN/AUTO_SCAN',
+    module              VARCHAR(50)  DEFAULT NULL COMMENT '业务模块：AUTH/PROJECT/COMMIT/PREDICTION/MODEL/SCAN',
+    project_id          BIGINT       DEFAULT NULL COMMENT '关联项目ID（适用时）',
+    biz_id              VARCHAR(64)  DEFAULT NULL COMMENT '关联业务ID（commitId/taskId/modelId 等）',
+    request_method      VARCHAR(10)  DEFAULT NULL COMMENT 'HTTP 请求方法',
+    request_uri         VARCHAR(255) DEFAULT NULL COMMENT '请求 URI',
+    request_params      TEXT         DEFAULT NULL COMMENT '请求参数（JSON，已脱敏并截断）',
+    result_status       VARCHAR(10)  NOT NULL DEFAULT 'SUCCESS' COMMENT '操作结果：SUCCESS/FAIL',
+    error_msg           TEXT         DEFAULT NULL COMMENT '失败原因（截断存储）',
+    ip                  VARCHAR(50)  DEFAULT NULL COMMENT '操作 IP（兼容 IPv6）',
+    user_agent          VARCHAR(500) DEFAULT NULL COMMENT '客户端 User-Agent',
+    cost_ms             BIGINT       DEFAULT NULL COMMENT '接口耗时（毫秒）',
+    operation_time      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '操作发生时间',
+
+    INDEX idx_oplog_username   (username),
+    INDEX idx_oplog_operation  (operation),
+    INDEX idx_oplog_project_id (project_id),
+    INDEX idx_oplog_time       (operation_time)
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci
+  COMMENT='操作审计日志表';
+
+-- =========================================================
 -- 初始化 Final Fusion 模型（与 Engine models/ 目录下已训练产物对应）
 -- 在线预测 / Dashboard 仅识别 FINAL_FUSION_LR / FINAL_FUSION_XGBOOST；
 -- file_path 为相对于 Engine 工作目录的路径，必须与实际模型文件一致。
@@ -388,9 +419,9 @@ INSERT INTO model_info (
     44,
     '2026-09-26 19:05:26',
     0.500000, 0.333333, 0.400000, 0.619048, 0.655556,
-    0,
     1,
-    'JIT(15维) + CodeBERT CLS(768维) = 783维 Final Fusion 逻辑回归模型（StandardScaler + class_weight=balanced）'
+    1,
+    'JIT(15维) + CodeBERT CLS(768维) = 783维 Final Fusion 逻辑回归模型（StandardScaler + class_weight=balanced，系统默认激活模型，可在模型管理页切换）'
 ),
 (
     'Final Fusion-XGBoost',
@@ -402,9 +433,9 @@ INSERT INTO model_info (
     44,
     '2026-09-26 19:05:27',
     0.000000, 0.000000, 0.000000, 0.238095, 0.261905,
+    0,
     1,
-    1,
-    'JIT(15维) + CodeBERT CLS(768维) = 783维 Final Fusion XGBoost 模型（系统默认预测模型，支持 TreeSHAP）'
+    'JIT(15维) + CodeBERT CLS(768维) = 783维 Final Fusion XGBoost 模型（支持 TreeSHAP，可在模型管理页激活切换）'
 );
 
 -- =========================================================

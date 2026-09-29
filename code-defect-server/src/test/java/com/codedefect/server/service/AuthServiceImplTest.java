@@ -71,7 +71,7 @@ class AuthServiceImplTest {
         when(sysUserMapper.selectOne(any())).thenReturn(
                 user(encoder.encode("Admin@123"), 1));
 
-        LoginResponse resp = service.login(loginRequest("admin", "Admin@123"));
+        LoginResponse resp = service.login(loginRequest("admin", "Admin@123"), null);
 
         assertNotNull(resp.getToken());
         assertEquals(1L, resp.getUserId());
@@ -91,7 +91,7 @@ class AuthServiceImplTest {
                 user(encoder.encode("Admin@123"), 1));
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.login(loginRequest("admin", "wrong-pass")));
+                () -> service.login(loginRequest("admin", "wrong-pass"), null));
         assertEquals("用户名或密码错误", ex.getMessage());
     }
 
@@ -101,7 +101,7 @@ class AuthServiceImplTest {
         when(sysUserMapper.selectOne(any())).thenReturn(null);
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.login(loginRequest("ghost", "any-pass")));
+                () -> service.login(loginRequest("ghost", "any-pass"), null));
         assertEquals("用户名或密码错误", ex.getMessage());
     }
 
@@ -112,7 +112,7 @@ class AuthServiceImplTest {
                 user(encoder.encode("Admin@123"), 0));
 
         BusinessException ex = assertThrows(BusinessException.class,
-                () -> service.login(loginRequest("admin", "Admin@123")));
+                () -> service.login(loginRequest("admin", "Admin@123"), null));
         assertEquals("账号已被禁用，请联系管理员", ex.getMessage());
     }
 
@@ -121,7 +121,7 @@ class AuthServiceImplTest {
     void loginLegacyPasswordUpgradedToBcrypt() {
         when(sysUserMapper.selectOne(any())).thenReturn(user("legacy-plain-pass", 1));
 
-        LoginResponse resp = service.login(loginRequest("admin", "legacy-plain-pass"));
+        LoginResponse resp = service.login(loginRequest("admin", "legacy-plain-pass"), null);
         assertNotNull(resp.getToken());
 
         ArgumentCaptor<SysUser> captor = ArgumentCaptor.forClass(SysUser.class);
@@ -164,7 +164,9 @@ class AuthServiceImplTest {
         assertTrue(Objects.requireNonNull(u.getPasswordHash()).startsWith("$2"));
         when(sysUserMapper.selectOne(any())).thenReturn(u);
 
-        LoginResponse resp = service.login(loginRequest("admin", "Admin@123"));
+        LoginResponse resp = service.login(loginRequest("admin", "Admin@123"), null);
         assertNotNull(resp.getToken());
     }
 }
+
+

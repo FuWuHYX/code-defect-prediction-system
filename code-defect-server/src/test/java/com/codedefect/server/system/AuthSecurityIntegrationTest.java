@@ -47,6 +47,10 @@ class AuthSecurityIntegrationTest {
     static final String USER_NAME = "__t_user__";
     static final String USER_PASS = "User@12345";
 
+    /** 数据权限测试专用项目标识（测试结束后物理删除，避免唯一索引占用影响重跑） */
+    static final String ADMIN_PROJECT_KEY = "__t_scope_admin__";
+    static final String USER_PROJECT_KEY = "__t_scope_user__";
+
     @LocalServerPort
     private int port;
 
@@ -83,6 +87,10 @@ class AuthSecurityIntegrationTest {
 
     @AfterAll
     void cleanupUsers() {
+        // 先物理清理本测试产生的项目（project_key 全局唯一，不清会导致重跑冲突）
+        jdbcTemplate.update(
+                "DELETE FROM project WHERE project_key IN (?, ?)",
+                ADMIN_PROJECT_KEY, USER_PROJECT_KEY);
         jdbcTemplate.update("DELETE FROM sys_user WHERE username IN (?, ?)", ADMIN_NAME, USER_NAME);
     }
 
@@ -225,20 +233,93 @@ class AuthSecurityIntegrationTest {
 
     @Test
     @Order(11)
-    @DisplayName("13. USER 调用项目管理写操作 → 403（仅 ADMIN）")
-    void userCannotWriteProject() {
+    @DisplayName("13. 数据权限：USER 可自建并管理自己的项目，但不能操作他人项目；全量扫描仍仅 ADMIN")
+    void userProjectDataScope() {
+        // ADMIN 先建一个归属 ADMIN 的项目（created_by=管理员）
+        ResponseEntity<Map> adminCreated = post("/api/projects", adminToken, projectBody(ADMIN_PROJECT_KEY));
+        assertEquals(200, adminCreated.getBody().get("code"), "ADMIN 建项目失败：" + adminCreated.getBody());
+        Long adminProjectId = ((Number) adminCreated.getBody().get("data")).longValue();
+
         String token = loginToken(USER_NAME, USER_PASS);
 
-        ResponseEntity<Map> resp = post("/api/projects", token, Map.of(
-                "projectName", "__t_project__",
-                "repositoryUrl", "https://github.com/example/demo.git",
-                "branch", "main"));
+        // ① USER 可以新建自己的项目（登录即可，归属自己）
+        ResponseEntity<Map> userCreated = post("/api/projects", token, projectBody(USER_PROJECT_KEY));
+        assertEquals(200, userCreated.getBody().get("code"), "USER 自建项目失败：" + userCreated.getBody());
+        Long userProjectId = ((Number) userCreated.getBody().get("data")).longValue();
 
-        assertEquals(403, resp.getStatusCode().value());
-        assertEquals(403, resp.getBody().get("code"));
+        // ② USER 查看自己的项目 → 200
+        assertEquals(200, get("/api/projects/" + userProjectId, token).getBody().get("code"));
+
+        // ③ USER 项目列表只能看到自己的项目（数据归属隔离，不含 ADMIN 项目）
+        ResponseEntity<Map> list = get("/api/projects?page=1&size=100", token);
+        Map page = (Map) list.getBody().get("data");
+        java.util.List<Map> records = (java.util.List<Map>) page.get("records");
+        assertEquals(1L, ((Number) page.get("total")).longValue(), "USER 列表应只有自己的 1 个项目");
+        assertEquals(USER_PROJECT_KEY, records.get(0).get("projectKey"));
+
+        // ④ USER 对 ADMIN 的项目：读 / 改 / 删均被归属校验拒绝（业务异常 body code=403）
+        assertEquals(403, get("/api/projects/" + adminProjectId, token).getBody().get("code"));
+        assertEquals(403, put("/api/projects/" + adminProjectId, token,
+                projectBody(ADMIN_PROJECT_KEY)).getBody().get("code"));
+        assertEquals(403, delete("/api/projects/" + adminProjectId, token).getBody().get("code"));
+
+        // ⑤ ADMIN 仍可访问 USER 的项目（全量数据范围）
+        assertEquals(200, get("/api/projects/" + userProjectId, adminToken).getBody().get("code"));
+
+        // ⑥ 跨所有项目的全量扫描仍仅 ADMIN：USER 在 Security 过滤链直接 403
+        ResponseEntity<Map> scanAll = post("/api/scan/run", token, Map.of());
+        assertEquals(403, scanAll.getStatusCode().value());
+
+        // ⑦ 操作日志登录即可访问，且 USER 只能看到自己的日志
+        ResponseEntity<Map> logs = get("/api/operation-logs?page=1&size=100", token);
+        assertEquals(200, logs.getBody().get("code"));
+        Map logPage = (Map) logs.getBody().get("data");
+        java.util.List<Map> logRecords = (java.util.List<Map>) logPage.get("records");
+        assertNotNull(logRecords);
+        for (Map row : logRecords) {
+            assertEquals(USER_NAME, row.get("username"), "普通用户日志中出现了他人记录");
+        }
+    }
+
+    @Test
+    @Order(12)
+    @DisplayName("14. SZZ 标注全流程对 USER 一律 403（Security 层锁死 /api/szz/**）")
+    void userCannotAccessSzzEndpoints() {
+        String token = loginToken(USER_NAME, USER_PASS);
+
+        ResponseEntity<Map> start = post("/api/szz/tasks", token,
+                Map.of("projectId", 1, "since", "2024-01-01", "until", "2024-06-30"));
+        assertEquals(403, start.getStatusCode().value());
+        assertEquals(403, start.getBody().get("code"));
+
+        ResponseEntity<Map> active = get("/api/szz/tasks/active?projectId=1", token);
+        assertEquals(403, active.getStatusCode().value());
+
+        ResponseEntity<Map> runs = get("/api/szz/runs?projectId=1", token);
+        assertEquals(403, runs.getStatusCode().value());
+
+        ResponseEntity<Map> candidates = get(
+                "/api/szz/candidates?projectId=1&page=1&pageSize=20", token);
+        assertEquals(403, candidates.getStatusCode().value());
+
+        ResponseEntity<Map> stats = get("/api/szz/labels/stats", token);
+        assertEquals(403, stats.getStatusCode().value());
+
+        ResponseEntity<Map> apply = post("/api/szz/apply", token,
+                Map.of("projectId", 1, "mode", "review", "decisions", java.util.List.of()));
+        assertEquals(403, apply.getStatusCode().value());
     }
 
     /* ---------------- helpers ---------------- */
+
+    private Map<String, Object> projectBody(String projectKey) {
+        return Map.of(
+                "projectName", projectKey + " 项目",
+                "projectKey", projectKey,
+                "repositoryUrl", "https://github.com/example/" + projectKey + ".git",
+                "repositoryProvider", "GIT",
+                "defaultBranch", "main");
+    }
 
     private String loginToken(String username, String password) {
         ResponseEntity<Map> resp = postLogin(username, password);
@@ -267,6 +348,27 @@ class AuthSecurityIntegrationTest {
         return restTemplate.exchange(
                 "http://localhost:" + port + path, HttpMethod.POST,
                 new HttpEntity<>(body, headers), Map.class);
+    }
+
+    private ResponseEntity<Map> put(String path, String token, Map<String, Object> body) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (token != null) {
+            headers.setBearerAuth(token);
+        }
+        return restTemplate.exchange(
+                "http://localhost:" + port + path, HttpMethod.PUT,
+                new HttpEntity<>(body, headers), Map.class);
+    }
+
+    private ResponseEntity<Map> delete(String path, String token) {
+        HttpHeaders headers = new HttpHeaders();
+        if (token != null) {
+            headers.setBearerAuth(token);
+        }
+        return restTemplate.exchange(
+                "http://localhost:" + port + path, HttpMethod.DELETE,
+                new HttpEntity<>(headers), Map.class);
     }
 
     private ResponseEntity<Map> postLogin(String username, String password) {

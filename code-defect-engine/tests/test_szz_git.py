@@ -334,7 +334,7 @@ def test_self_inducing_filtered(history, tmp_path, monkeypatch):
          "defect_label": None, "label_source": None},
     ]
 
-    def fake_blame(repo, parent, path):
+    def fake_blame(repo, parent, path, **kwargs):
         return {1: BlameRecord(
             line=1, sha=c1.hexsha, boundary=False,
             author="T", committer_time=1609581600,

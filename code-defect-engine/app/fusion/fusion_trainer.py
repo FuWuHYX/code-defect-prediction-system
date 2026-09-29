@@ -22,7 +22,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
-from typing import Optional
+from typing import Callable, Optional
+
+# Web 化训练的阶段进度回调：cb(stage, percent, message)；默认 None 时脚本行为不变
+ProgressCallback = Callable[[str, int, str], None]
 
 from app.core.logger import get_logger
 from app.finetune.metrics import compute_classification_metrics
@@ -197,6 +200,12 @@ def make_lr_pipeline(seed: int = RANDOM_SEED):
     ])
 
 
+def _emit(cb: Optional[ProgressCallback], stage: str, percent: int,
+          message: str) -> None:
+    if cb is not None:
+        cb(stage, percent, message)
+
+
 def train_fusion_lr(
     arrays: FusionArrays,
     *,
@@ -205,6 +214,7 @@ def train_fusion_lr(
     persist: bool = True,
     register_db: bool = True,
     seed: int = RANDOM_SEED,
+    progress_cb: Optional[ProgressCallback] = None,
 ) -> FusionTrainRecord:
     started = perf_counter()
     X_train, y_train = arrays.xy("train")
@@ -213,10 +223,16 @@ def train_fusion_lr(
     _assert_binary(y_train, "train")
     _assert_binary(y_test, "test")
 
+    _emit(progress_cb, "training_lr", 25,
+          "训练 Final Fusion-LR（StandardScaler + LogisticRegression，仅 fit train）")
     pipeline = make_lr_pipeline(seed=seed)
     pipeline.fit(X_train, y_train)  # scaler 与 LR 均只在 train 学习
+    _emit(progress_cb, "evaluating_lr", 35, "评估 Final Fusion-LR（val / test）")
     test_metrics = _sklearn_metrics(pipeline, X_test, y_test)
     val_metrics = _sklearn_metrics(pipeline, X_val, y_val)
+
+    _emit(progress_cb, "registering_lr", 42,
+          "保存 LR 模型文件并注册 model_info")
 
     params = {
         "scaler": "StandardScaler(fit=train_only)",
@@ -256,6 +272,7 @@ def train_fusion_xgb(
     persist: bool = True,
     register_db: bool = True,
     seed: int = RANDOM_SEED,
+    progress_cb: Optional[ProgressCallback] = None,
 ) -> FusionTrainRecord:
     started = perf_counter()
     X_train, y_train = arrays.xy("train")
@@ -267,16 +284,22 @@ def train_fusion_xgb(
     pos = int((y_train == 1).sum())
     neg = int((y_train == 0).sum())
     scale_pos_weight = round(neg / pos, 4)
+    _emit(progress_cb, "training_xgb", 55,
+          f"训练 Final Fusion-XGBoost（固定超参，scale_pos_weight={scale_pos_weight}）")
     model = xgboost_trainer.train_classifier(
         X_train, y_train, random_state=seed, scale_pos_weight=scale_pos_weight
     )
     # 与 XGB baseline 完全相同的评估口径
+    _emit(progress_cb, "evaluating_xgb", 72, "评估 Final Fusion-XGBoost（val / test）")
     test_metrics = normalize_metrics(
         model_evaluator.evaluate(model, X_test, y_test).model_dump(mode="json")
     )
     val_metrics = normalize_metrics(
         model_evaluator.evaluate(model, X_val, y_val).model_dump(mode="json")
     )
+
+    _emit(progress_cb, "registering_xgb", 82,
+          "保存 XGBoost 模型文件并注册 model_info")
 
     params = {
         "xgboost": {
@@ -421,9 +444,16 @@ def run_final_fusion(
     register_db: bool = True,
     seed: int = RANDOM_SEED,
     experiment_json: Path = FINAL_FUSION_EXPERIMENT_JSON,
+    progress_cb: Optional[ProgressCallback] = None,
 ) -> dict:
-    """加载校验数据 → 训练 LR/XGB → 写 results/final_fusion_experiment.json。"""
+    """加载校验数据 → 训练 LR/XGB → 写 results/final_fusion_experiment.json。
+
+    progress_cb 非空时按阶段回调（validating / loading_embeddings /
+    training_lr / evaluating_lr / registering_lr / training_xgb /
+    evaluating_xgb / registering_xgb / finalizing），供 Web 训练任务轮询。
+    """
     started = perf_counter()
+    _emit(progress_cb, "validating", 5, "校验 fusion_dataset.npz 与固化 split")
     arrays = load_fusion_arrays(npz_path, split_json)
     stats = arrays.stats()
     for part in ("train", "test"):
@@ -431,13 +461,17 @@ def run_final_fusion(
             arrays.labels[getattr(arrays, f"{part}_idx")], part
         )
 
+    _emit(progress_cb, "loading_embeddings", 12,
+          "加载 783 维数据集（CodeBERT CLS 取 npz 缓存，重训无需重新编码）")
     lr_rec = train_fusion_lr(
         arrays, conn=conn, models_dir=models_dir,
         persist=persist, register_db=register_db, seed=seed,
+        progress_cb=progress_cb,
     )
     xgb_rec = train_fusion_xgb(
         arrays, conn=conn, models_dir=models_dir,
         persist=persist, register_db=register_db, seed=seed,
+        progress_cb=progress_cb,
     )
 
     def _rec_payload(r: FusionTrainRecord) -> dict:
@@ -490,6 +524,8 @@ def run_final_fusion(
     }
 
     if persist:
+        _emit(progress_cb, "finalizing", 92,
+              "写入 final_fusion_experiment.json 实验明细")
         experiment_json = Path(experiment_json)
         experiment_json.parent.mkdir(parents=True, exist_ok=True)
         with open(experiment_json, "w", encoding="utf-8") as fh:

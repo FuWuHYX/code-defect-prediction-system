@@ -37,6 +37,19 @@ engine:
   model-dir: ${ENGINE_MODEL_DIR:}
 
 # =========================================================
+# 定时自动扫描配置（系统安全与可追溯性 / 持续运行平台）
+# enabled=false 时调度器整体不装配，应用内不产生任何定时调用；
+# 手动触发接口（POST /api/scan/run、/api/projects/{id}/scan）不受影响。
+# cron 默认每日 02:00 执行：秒 分 时 日 月 周（Spring 6 位 Cron）。
+# predict-max-commits 限制单项目单次扫描最多补预测的 Commit 数，防止长任务失控。
+# =========================================================
+app:
+  scan:
+    enabled: ${APP_SCAN_ENABLED:true}
+    cron: ${APP_SCAN_CRON:0 0 2 * * ?}
+    predict-max-commits: ${APP_SCAN_PREDICT_MAX:200}
+
+# =========================================================
 # JWT 认证配置
 # secret 一律来自环境变量 / 本地 .env，代码与配置文件不保留任何真实 secret；
 # 更换 secret 会使此前签发的所有 Token 立即失效（需重新登录）。

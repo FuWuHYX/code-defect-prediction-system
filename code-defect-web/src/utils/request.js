@@ -31,25 +31,51 @@ request.interceptors.request.use(
 )
 
 /* ---------------- 响应拦截器：统一错误处理 ---------------- */
+function redirectToLogin() {
+  localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(USER_KEY)
+  ElMessage.error('登录状态已失效，请重新登录')
+  const redirect = encodeURIComponent(
+    window.location.pathname + window.location.search
+  )
+  window.location.href = `/login?redirect=${redirect}`
+}
+
+/**
+ * 将「HTTP 200 + body.code 非 200」的业务失败归一化为类 HTTP 错误，
+ * 使调用方可以统一通过 error.response.status 区分 403/404/503 等场景
+ */
+function toBizError(res, config) {
+  const bizError = new Error(res.message || 'Business Error')
+  bizError.response = { status: res.code, data: res, config }
+  return bizError
+}
+
 request.interceptors.response.use(
   (response) => {
     const res = response.data
 
-    // 静默请求（如健康检查）：业务 code 非 200 属于预期结果，
-    // 不弹错误提示，原样返回由调用方自行判断 code/data
-    if (response.config?.silent) {
+    // 后端统一返回结构 { code, message, data }：code 为 0 或 200 视为业务成功
+    const isBizFailure =
+      res && typeof res === 'object' && 'code' in res && res.code !== 0 && res.code !== 200
+    if (!isBizFailure) {
       return res
     }
 
-    // 预留：后端统一返回结构 { code, message, data }
-    // code 为 0 或 200 视为业务成功，其余弹出错误提示
-    if (res && typeof res === 'object' && 'code' in res) {
-      if (res.code !== 0 && res.code !== 200) {
-        ElMessage.error(res.message || '请求失败')
-        return Promise.reject(new Error(res.message || 'Business Error'))
-      }
+    // 401 无论是否 silent 都必须清态回登录页，避免身份残留
+    if (res.code === 401) {
+      redirectToLogin()
+      return Promise.reject(toBizError(res, response.config))
     }
-    return res
+
+    // silent 请求：不弹全局错误提示，但错误照常抛出，
+    // 由页面自行处理（如 403/404 结果页、健康检查 DOWN、轮询重试）
+    if (response.config?.silent) {
+      return Promise.reject(toBizError(res, response.config))
+    }
+
+    ElMessage.error(res.message || '请求失败')
+    return Promise.reject(toBizError(res, response.config))
   },
   (error) => {
     // 静默请求：网络异常 / HTTP 错误状态直接拒绝，不弹全局提示、不跳登录
@@ -62,13 +88,7 @@ request.interceptors.response.use(
 
     if (status === 401) {
       // 登录态失效：清理 Token 与用户信息并携带当前路由跳转登录页，登录成功后回跳原页面
-      localStorage.removeItem(TOKEN_KEY)
-      localStorage.removeItem(USER_KEY)
-      ElMessage.error('登录状态已失效，请重新登录')
-      const redirect = encodeURIComponent(
-        window.location.pathname + window.location.search
-      )
-      window.location.href = `/login?redirect=${redirect}`
+      redirectToLogin()
       return Promise.reject(error)
     }
 

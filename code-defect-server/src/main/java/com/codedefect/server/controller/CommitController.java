@@ -2,6 +2,7 @@ package com.codedefect.server.controller;
 
 import com.codedefect.server.common.PageResult;
 import com.codedefect.server.common.Result;
+import com.codedefect.server.security.DataScopeService;
 import com.codedefect.server.service.CommitImportService;
 import com.codedefect.server.service.CommitQueryService;
 import com.codedefect.server.vo.CommitParseVO;
@@ -29,13 +30,18 @@ public class CommitController {
 
     private final CommitImportService commitImportService;
     private final CommitQueryService commitQueryService;
+    private final DataScopeService dataScopeService;
 
     /**
      * 解析项目仓库 Commit 历史并入库（幂等，已存在的 Commit 自动跳过）。
      */
+    @com.codedefect.server.audit.OperationLog(
+            operation = "COMMIT_PARSE", module = "COMMIT", projectIdParam = "projectId")
     @PostMapping("/commits/parse")
     public Result<CommitParseVO> parseCommits(
             @PathVariable @NotNull(message = "项目ID不能为空") Long projectId) {
+        // 仅 ADMIN 或项目创建人可解析自己的仓库
+        dataScopeService.requireProjectAccess(projectId);
         return Result.success(commitImportService.parse(projectId));
     }
 
@@ -50,6 +56,8 @@ public class CommitController {
             @RequestParam(required = false) String keyword,
             @RequestParam(required = false) String author,
             @RequestParam(required = false) String riskLevel) {
+        // 列表数据跟随项目归属：非本人项目直接 403，防止越权枚举他人 Commit
+        dataScopeService.requireProjectAccess(projectId);
         return Result.success(commitQueryService.page(projectId, page, size, keyword, author, riskLevel));
     }
 }

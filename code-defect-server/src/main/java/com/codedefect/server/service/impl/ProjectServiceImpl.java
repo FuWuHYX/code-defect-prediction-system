@@ -6,8 +6,12 @@ import com.codedefect.server.common.PageResult;
 import com.codedefect.server.dto.ProjectCreateDTO;
 import com.codedefect.server.dto.ProjectUpdateDTO;
 import com.codedefect.server.entity.Project;
+import com.codedefect.server.entity.SysUser;
 import com.codedefect.server.exception.BusinessException;
 import com.codedefect.server.mapper.ProjectMapper;
+import com.codedefect.server.mapper.SysUserMapper;
+import com.codedefect.server.security.DataScopeService;
+import com.codedefect.server.security.LoginUser;
 import com.codedefect.server.service.ProjectService;
 import com.codedefect.server.vo.ProjectVO;
 import lombok.RequiredArgsConstructor;
@@ -16,16 +20,23 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.util.List;
+import java.util.Map;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
- * 项目管理 Service 实现
+ * 项目管理 Service 实现。
+ *
+ * <p>数据权限：ADMIN 可见/可操作全部项目；USER 仅可见/可操作自己创建的项目。
+ * 隔离规则统一由 {@link DataScopeService} 收口，本类只做业务校验与字段填充。</p>
  */
 @Service
 @RequiredArgsConstructor
 public class ProjectServiceImpl implements ProjectService {
 
     private final ProjectMapper projectMapper;
+    private final SysUserMapper sysUserMapper;
+    private final DataScopeService dataScopeService;
 
     /** projectKey 安全白名单：字母 / 数字 / - / _（与 RepositorySyncServiceImpl 保持一致） */
     private static final Pattern SAFE_KEY_PATTERN = Pattern.compile("^[A-Za-z0-9_-]+$");
@@ -36,7 +47,17 @@ public class ProjectServiceImpl implements ProjectService {
         int pageNum = page == null || page < 1 ? 1 : page;
         int pageSize = size == null || size < 1 ? 10 : size;
 
+        LoginUser currentUser = dataScopeService.currentUser();
+        List<Long> visibleProjectIds = dataScopeService.visibleProjectIds(currentUser);
+
         LambdaQueryWrapper<Project> wrapper = new LambdaQueryWrapper<>();
+        // USER：强制只看自己的项目（visibleProjectIds 为 null 表示 ADMIN 不加约束）
+        if (visibleProjectIds != null) {
+            if (visibleProjectIds.isEmpty()) {
+                return PageResult.empty();
+            }
+            wrapper.in(Project::getId, visibleProjectIds);
+        }
         if (StringUtils.hasText(keyword)) {
             wrapper.and(w -> w.like(Project::getProjectName, keyword)
                     .or()
@@ -52,8 +73,9 @@ public class ProjectServiceImpl implements ProjectService {
 
         Page<Project> projectPage = projectMapper.selectPage(new Page<>(pageNum, pageSize), wrapper);
 
+        Map<Long, String> creatorNames = loadCreatorNames(projectPage.getRecords());
         List<ProjectVO> voList = projectPage.getRecords().stream()
-                .map(this::toVO)
+                .map(project -> toVO(project, creatorNames))
                 .toList();
 
         Page<ProjectVO> voPage = new Page<>(projectPage.getCurrent(), projectPage.getSize(), projectPage.getTotal());
@@ -64,7 +86,9 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     public ProjectVO getById(Long id) {
-        return toVO(getExistingProject(id));
+        // 不存在 404 / 非本人项目（USER）403 由 DataScopeService 统一判定
+        Project project = dataScopeService.requireProjectAccess(id);
+        return toVO(project, loadCreatorNames(List.of(project)));
     }
 
     @Override
@@ -79,6 +103,8 @@ public class ProjectServiceImpl implements ProjectService {
 
         Project project = new Project();
         BeanUtils.copyProperties(dto, project);
+        // 项目归属：当前登录用户即创建人（ADMIN 建立的项目同样挂在其名下）
+        project.setCreatedBy(dataScopeService.currentUser().getUserId());
         // 默认值
         project.setRepositoryProvider(
                 StringUtils.hasText(dto.getRepositoryProvider()) ? dto.getRepositoryProvider() : "GIT");
@@ -93,7 +119,8 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     public void update(Long id, ProjectUpdateDTO dto) {
-        Project existing = getExistingProject(id);
+        // 仅 ADMIN 或项目创建人可修改
+        Project existing = dataScopeService.requireProjectAccess(id);
         validateProjectKey(dto.getProjectKey());
 
         // projectKey 若被修改，需保证唯一
@@ -109,6 +136,8 @@ public class ProjectServiceImpl implements ProjectService {
         Project project = new Project();
         BeanUtils.copyProperties(dto, project);
         project.setId(id);
+        // 归属人不允许通过编辑接口变更，保持原创建人
+        project.setCreatedBy(existing.getCreatedBy());
         if (!StringUtils.hasText(project.getRepositoryProvider())) {
             project.setRepositoryProvider("GIT");
         }
@@ -118,9 +147,26 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     public void delete(Long id) {
-        // 存在性校验，逻辑删除由 @TableLogic 自动转换为 UPDATE is_deleted = 1
-        getExistingProject(id);
+        // 仅 ADMIN 或项目创建人可删除；存在性由 requireProjectAccess 保证，
+        // 逻辑删除由 @TableLogic 自动转换为 UPDATE is_deleted = 1
+        dataScopeService.requireProjectAccess(id);
         projectMapper.deleteById(id);
+    }
+
+    /**
+     * 批量回填创建人名称（一次 IN 查询，避免 N+1）；created_by 为空的历史/系统项目不补名。
+     */
+    private Map<Long, String> loadCreatorNames(List<Project> projects) {
+        List<Long> userIds = projects.stream()
+                .map(Project::getCreatedBy)
+                .filter(java.util.Objects::nonNull)
+                .distinct()
+                .toList();
+        if (userIds.isEmpty()) {
+            return Map.of();
+        }
+        return sysUserMapper.selectBatchIds(userIds).stream()
+                .collect(Collectors.toMap(SysUser::getId, SysUser::getUsername, (a, b) -> a));
     }
 
     /**
@@ -138,25 +184,14 @@ public class ProjectServiceImpl implements ProjectService {
     }
 
     /**
-     * 查询项目，不存在（含已逻辑删除）则抛业务异常。
+     * 实体转 VO（附创建人名称）。
      */
-    private Project getExistingProject(Long id) {
-        if (id == null) {
-            throw new BusinessException(400, "项目ID不能为空");
-        }
-        Project project = projectMapper.selectById(id);
-        if (project == null) {
-            throw new BusinessException(404, "项目不存在或已被删除");
-        }
-        return project;
-    }
-
-    /**
-     * 实体转 VO
-     */
-    private ProjectVO toVO(Project project) {
+    private ProjectVO toVO(Project project, Map<Long, String> creatorNames) {
         ProjectVO vo = new ProjectVO();
         BeanUtils.copyProperties(project, vo);
+        if (project.getCreatedBy() != null) {
+            vo.setCreatorName(creatorNames.get(project.getCreatedBy()));
+        }
         return vo;
     }
 }

@@ -26,14 +26,16 @@ class SystemControllerTest {
     @Test
     void shouldReturn200StructureWhenEngineUp() throws Exception {
         when(engineClient.checkHealth())
-                .thenReturn(new EngineHealth("code-defect-engine", "UP"));
+                .thenReturn(new EngineHealth("code-defect-engine", "UP", true));
 
         mockMvc.perform(get("/api/system/engine-health"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(200))
                 .andExpect(jsonPath("$.message").value("success"))
                 .andExpect(jsonPath("$.data.service").value("code-defect-engine"))
-                .andExpect(jsonPath("$.data.status").value("UP"));
+                .andExpect(jsonPath("$.data.status").value("UP"))
+                // LLM 可选增强状态需原样透传（仅布尔，不含 Key）
+                .andExpect(jsonPath("$.data.llmConfigured").value(true));
     }
 
     @Test
@@ -49,7 +51,7 @@ class SystemControllerTest {
     @Test
     void shouldReturn503StructureWhenEngineDown() throws Exception {
         when(engineClient.checkHealth())
-                .thenReturn(new EngineHealth("code-defect-engine", "DOWN"));
+                .thenReturn(new EngineHealth("code-defect-engine", "DOWN", false));
 
         mockMvc.perform(get("/api/system/engine-health"))
                 .andExpect(status().isOk())

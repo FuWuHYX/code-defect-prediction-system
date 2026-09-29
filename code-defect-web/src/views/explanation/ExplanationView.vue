@@ -11,8 +11,11 @@
     <el-alert v-if="!activeCommitId" type="warning" :closable="false" show-icon
       title="未指定 Commit，请输入 Commit ID 查询 SHAP 解释，或从预测结果页进入" class="page-alert" />
 
+    <!-- 越权访问他人 Commit（403）/ Commit 不存在（404）的兜底结果页 -->
+    <AccessResult v-if="accessError" :type="accessError" />
+
     <!-- SHAP 特征贡献 -->
-    <section class="page-card">
+    <section v-if="!accessError" class="page-card">
       <div class="page-card-header">
         <span class="page-card-title">SHAP 特征贡献（Final Fusion）</span>
         <div class="shap-tools">
@@ -64,8 +67,18 @@
 
         <el-table :data="shap.contributions" size="small" stripe class="shap-table">
           <el-table-column label="排名" prop="rank" width="70" align="center" sortable />
-          <el-table-column label="JIT 结构化特征（15维）" prop="featureDisplayName" min-width="200" sortable>
+          <el-table-column prop="featureDisplayName" min-width="220" sortable>
+            <template #header>
+              JIT 缺陷特征（15 维）
+              <el-tooltip placement="top">
+                <template #content>JIT 缺陷特征（15 维 = 5 维代码特征 CODE + 10 维变更行为特征 HISTORY）</template>
+                <el-icon class="th-tip-icon"><InfoFilled /></el-icon>
+              </el-tooltip>
+            </template>
             <template #default="{ row }">
+              <span :class="featureGroupOf(row.featureName) === 'CODE' ? 'feat-code' : 'feat-history'">
+                {{ featureGroupOf(row.featureName) === 'CODE' ? 'CODE' : 'HISTORY' }}
+              </span>
               {{ row.featureDisplayName }}
               <span class="muted">（{{ row.featureName }}）</span>
             </template>
@@ -104,7 +117,7 @@
     </section>
 
     <!-- AI 风险分析（LLM 仅负责解释与建议，最终分类以 Final Fusion 为准） -->
-    <section class="page-card ai-card">
+    <section v-if="!accessError" class="page-card ai-card">
       <div class="page-card-header">
         <span class="page-card-title">
           AI 风险分析
@@ -118,7 +131,15 @@
           <span v-if="explanation.llmProvider" class="muted llm-meta">
             {{ explanation.llmProvider }} / {{ explanation.llmModel }}
           </span>
-          <el-button type="primary" size="default" class="btn-shiny" :loading="generating"
+          <el-tooltip v-if="llmLoaded && !llmConfigured" placement="top"
+            content="AI 自然语言解释为可选增强，需管理员配置 LLM 服务">
+            <span class="disabled-btn-wrap">
+              <el-button type="primary" size="default" class="btn-shiny" disabled>
+                {{ explanation.status === 'SUCCESS' ? '重新生成 AI 解释' : '生成 AI 解释' }}
+              </el-button>
+            </span>
+          </el-tooltip>
+          <el-button v-else type="primary" size="default" class="btn-shiny" :loading="generating"
             :disabled="!hasSuccessfulPrediction" @click="generate">
             {{ generating
               ? '生成中…'
@@ -129,8 +150,13 @@
         </div>
       </div>
 
+      <!-- LLM 可选增强未配置：仅 info 提示并置灰按钮，不影响 SHAP 分析 -->
+      <el-alert v-if="llmLoaded && !llmConfigured && !generating && explanation.status !== 'SUCCESS'"
+        type="info" :closable="false" show-icon class="ai-optional-alert"
+        title="AI 自然语言解释为可选增强，需管理员配置 LLM 服务；不影响缺陷预测与 SHAP 分析" />
+
       <!-- 前置：必须先有成功预测 -->
-      <el-alert v-if="!hasSuccessfulPrediction && !generating" type="info" :closable="false" show-icon
+      <el-alert v-else-if="!hasSuccessfulPrediction && !generating" type="info" :closable="false" show-icon
         title="请先在预测页完成一次成功的 Final Fusion 预测，再生成 AI 解释" />
 
       <!-- 生成中 -->
@@ -209,7 +235,7 @@
       </el-empty>
     </section>
 
-    <el-row :gutter="16">
+    <el-row v-if="!accessError" :gutter="16">
       <el-col :xs="24" :lg="12">
         <div class="page-card suggest-card">
           <div class="page-card-header">
@@ -249,16 +275,22 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { InfoFilled, WarningFilled } from '@element-plus/icons-vue'
+import AccessResult from '@/components/AccessResult.vue'
 import { generateExplanation, getLatestPrediction, getPredictionShap } from '@/api/prediction'
 import { shapContributionMeta, shapDirectionMeta } from '@/utils/dict'
 import { useCountUp } from '@/composables/useCountUp'
 import { useTypewriter } from '@/composables/useTypewriter'
+import { useLlmHealth } from '@/composables/useLlmHealth'
 
 const route = useRoute()
+
+// LLM 可选增强开关（引擎 /health 的 llm_configured）
+const { llmConfigured, llmLoaded, refreshLlmHealth } = useLlmHealth()
+onMounted(refreshLlmHealth)
 
 const routeCommitId = computed(() => route.params.commitId || '')
 const manualCommitId = ref(null)
@@ -270,10 +302,25 @@ const generating = ref(false)
 const shap = ref(null)
 const prediction = ref(null)
 const errorMessage = ref('')
+// 按 ID 加载失败的兜底态：'' 正常 | 'forbidden' 403 无权限 | 'notFound' 404 不存在
+const accessError = ref('')
 
 const hasSuccessfulPrediction = computed(
   () => prediction.value?.predictionStatus === 'SUCCESS'
 )
+
+/**
+ * 15 维 JIT 特征分组（与引擎 app/schemas/model_schema.py FEATURE_NAMES 对齐）：
+ * CODE 5 维 = la/ld/lt/complexity/method_count；HISTORY 10 维 = nf/nd/ns/entropy/nuc/age/ndev/exp/rexp/sexp。
+ * CodeBERT 语义聚合项不属于 JIT 15 维，返回空串不打组标。
+ */
+const CODE_FEATURES = ['la', 'ld', 'lt', 'complexity', 'method_count']
+function featureGroupOf(featureName) {
+  const name = String(featureName || '').toLowerCase()
+  if (CODE_FEATURES.includes(name)) return 'CODE'
+  if (name === 'codebert_semantic_total') return ''
+  return 'HISTORY'
+}
 
 /** LLM 解释视图状态：NOT_GENERATED / SUCCESS / FAILED + 六段内容 */
 const explanation = computed(() => {
@@ -377,6 +424,7 @@ async function reload() {
   if (!commitId) return
   loading.value = true
   errorMessage.value = ''
+  accessError.value = ''
   shap.value = null
   prediction.value = null
   try {
@@ -393,8 +441,14 @@ async function reload() {
         errorMessage.value = res?.message || '暂无 SHAP 结果，请先完成一次成功预测'
       }
     } else {
-      errorMessage.value =
-        shapSettled.reason?.message || '暂无 SHAP 结果，请先完成一次成功预测'
+      // 403/404 属于资源访问问题，渲染兜底结果页；其余按「暂无 SHAP 结果」处理
+      const status = shapSettled.reason?.response?.status
+      if (status === 403 || status === 404) {
+        accessError.value = status === 403 ? 'forbidden' : 'notFound'
+      } else {
+        errorMessage.value =
+          shapSettled.reason?.message || '暂无 SHAP 结果，请先完成一次成功预测'
+      }
     }
   } finally {
     loading.value = false
@@ -430,6 +484,7 @@ watch([routeCommitId, activeCommitId], () => {
     shap.value = null
     prediction.value = null
     errorMessage.value = ''
+    accessError.value = ''
   }
 }, { immediate: true })
 </script>
@@ -529,6 +584,36 @@ watch([routeCommitId, activeCommitId], () => {
   margin-bottom: 4px;
 }
 
+/* 表头口径提示图标 */
+.th-tip-icon {
+  margin-left: 4px;
+  vertical-align: -2px;
+  color: var(--el-color-info);
+  cursor: help;
+}
+
+/* JIT 15 维行内分组标签：CODE 蓝 / HISTORY 青 */
+.feat-code,
+.feat-history {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.feat-code {
+  color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.feat-history {
+  color: var(--el-color-success);
+  background: var(--el-color-success-light-9);
+}
+
 .muted {
   color: #86909c;
   font-size: 12px;
@@ -617,6 +702,16 @@ watch([routeCommitId, activeCommitId], () => {
 
 .ai-loading {
   padding: 8px 4px;
+}
+
+.ai-optional-alert {
+  margin-bottom: 14px;
+}
+
+/* disabled 按钮不响应鼠标事件，包裹一层 span 才能让 tooltip 正常触发 */
+.disabled-btn-wrap {
+  display: inline-flex;
+  cursor: not-allowed;
 }
 
 .retry-box {

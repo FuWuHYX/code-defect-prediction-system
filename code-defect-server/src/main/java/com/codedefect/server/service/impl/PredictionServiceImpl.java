@@ -241,7 +241,7 @@ public class PredictionServiceImpl implements PredictionService {
     // ---------------------------------------------------------------
 
     @Override
-    public PredictionVO generateExplanation(Long commitId, Integer topN) {
+    public PredictionVO generateExplanation(Long commitId, Integer topN, boolean refresh) {
         if (commitId == null) {
             throw new BusinessException(400, "commitId 不能为空");
         }
@@ -259,7 +259,7 @@ public class PredictionServiceImpl implements PredictionService {
 
         EngineExplanationResult r;
         try {
-            r = engineExplanationClient.explain(commitId, safeTopN);
+            r = engineExplanationClient.explain(commitId, safeTopN, refresh);
         } catch (EngineExplanationException e) {
             log.warn("LLM 解释失败 commitId={} code={} msg={}",
                     commitId, e.getErrorCode(), e.getMessage());

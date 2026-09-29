@@ -59,3 +59,9 @@ class LlmExplainResponse(BaseModel):
     included_files: int = Field(serialization_alias="includedFiles")
     file_count: int = Field(serialization_alias="fileCount")
     top_n: int = Field(serialization_alias="topN")
+
+    # -- 缓存标记（命中缓存时无真实 LLM 调用） --
+    cached: bool = Field(default=False, serialization_alias="cached")
+    cached_at: Optional[str] = Field(
+        default=None, serialization_alias="cachedAt"
+    )

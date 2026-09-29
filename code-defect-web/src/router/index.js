@@ -2,19 +2,22 @@ import { createRouter, createWebHistory } from "vue-router";
 import { ElMessage } from "element-plus";
 import { useUserStore } from "@/stores/user";
 
-import MainLayout from "@/layout/MainLayout.vue";
-import LoginView from "@/views/auth/LoginView.vue";
-import DashboardView from "@/views/dashboard/DashboardView.vue";
-import ProjectListView from "@/views/project/ProjectListView.vue";
-import ProjectCreateView from "@/views/project/ProjectCreateView.vue";
-import ProjectDetailView from "@/views/project/ProjectDetailView.vue";
-import CommitListView from "@/views/commit/CommitListView.vue";
-import CommitDetailView from "@/views/commit/CommitDetailView.vue";
-import PredictionView from "@/views/prediction/PredictionView.vue";
-import ExplanationView from "@/views/explanation/ExplanationView.vue";
-import ModelManagementView from "@/views/model/ModelManagementView.vue";
-import UserManagementView from "@/views/user/UserManagementView.vue";
-import ProfileView from "@/views/user/ProfileView.vue";
+// 路由级代码分割：所有页面组件懒加载，配合 vite manualChunks 把
+// echarts / element-plus / 第三方 vendor 独立分包，避免首屏单 chunk 过大
+const MainLayout = () => import("@/layout/MainLayout.vue");
+const LoginView = () => import("@/views/auth/LoginView.vue");
+const DashboardView = () => import("@/views/dashboard/DashboardView.vue");
+const ProjectListView = () => import("@/views/project/ProjectListView.vue");
+const ProjectCreateView = () => import("@/views/project/ProjectCreateView.vue");
+const ProjectDetailView = () => import("@/views/project/ProjectDetailView.vue");
+const CommitListView = () => import("@/views/commit/CommitListView.vue");
+const CommitDetailView = () => import("@/views/commit/CommitDetailView.vue");
+const PredictionView = () => import("@/views/prediction/PredictionView.vue");
+const ExplanationView = () => import("@/views/explanation/ExplanationView.vue");
+const ModelManagementView = () => import("@/views/model/ModelManagementView.vue");
+const UserManagementView = () => import("@/views/user/UserManagementView.vue");
+const ProfileView = () => import("@/views/user/ProfileView.vue");
+const OperationLogView = () => import("@/views/system/OperationLogView.vue");
 
 const routes = [
   {
@@ -100,6 +103,12 @@ const routes = [
         name: "UserManagement",
         component: UserManagementView,
         meta: { title: "用户管理", roles: ["ADMIN"] },
+      },
+      {
+        path: "operation-logs",
+        name: "OperationLog",
+        component: OperationLogView,
+        meta: { title: "操作日志" },
       },
       {
         path: "profile",

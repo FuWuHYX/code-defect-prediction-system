@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
 /**
@@ -41,6 +42,9 @@ import java.util.stream.Collectors;
  * 任务计数口径（本阶段）：
  * - total_commits / processed_commits：Engine 本次返回的 Commit 数
  * - success_commits：本次【新入库】数量（已存在而跳过不计）
+ *
+ * 自动扫描复用：{@link #importRecent(Long, BiConsumer)} 与 {@link #parse(Long)}
+ * 走同一套 Engine 调用 + 去重 + 分批插入逻辑，仅任务维护方式不同。
  */
 @Slf4j
 @Service
@@ -71,57 +75,84 @@ public class CommitImportServiceImpl implements CommitImportService {
 
     @Override
     public CommitParseVO parse(Long projectId) {
-        Project project = getExistingProject(projectId);
-        if (!StringUtils.hasText(project.getLocalPath())) {
+        // 先校验项目存在且已同步（与历史行为一致，避免对不存在项目落孤儿 RUNNING 任务）
+        Project validated = getExistingProject(projectId);
+        if (!StringUtils.hasText(validated.getLocalPath())) {
             throw new BusinessException(400, "项目尚未同步仓库，请先执行「同步仓库」后再解析 Commit");
         }
 
+        // 校验通过后落 RUNNING 任务，保证解析期间任务状态对用户可见
         AnalysisTask task = createRunningTask(projectId);
-
         try {
-            CommitParseDTO engineRequest = new CommitParseDTO(
-                    projectId,
-                    project.getLocalPath(),
-                    StringUtils.hasText(project.getDefaultBranch()) ? project.getDefaultBranch() : "main",
-                    DEFAULT_LIMIT
-            );
-            EngineCommitParseResult result = engineCommitClient.parse(engineRequest);
-            List<EngineCommit> commits = result.safeCommits();
-
-            Set<String> existingHashes = findExistingHashes(projectId, commits);
-
-            // 预过滤已存在的 hash 后组装实体，批量插入
-            List<CommitInfo> pending = new ArrayList<>();
-            int preSkipped = 0;
-            for (EngineCommit commit : commits) {
-                if (existingHashes.contains(commit.commitHash())) {
-                    preSkipped++;
-                    continue;
-                }
-                pending.add(toEntity(projectId, commit));
-            }
-
-            int inserted = insertCommits(pending);
-            int skipped = preSkipped + (pending.size() - inserted);
-
-            int total = result.total() != null ? result.total() : commits.size();
-            finishTask(task.getId(), TASK_SUCCESS, 100, total, total, inserted, null);
+            CommitImportSummary summary = importRecent(projectId, null);
+            finishTask(task.getId(), TASK_SUCCESS, 100, summary.fetched(), summary.fetched(),
+                    summary.inserted(), null);
 
             log.info("项目 Commit 解析完成 projectId={} total={} inserted={} skipped={}",
-                    projectId, total, inserted, skipped);
+                    projectId, summary.fetched(), summary.inserted(), summary.skipped());
 
             return CommitParseVO.builder()
                     .projectId(projectId)
                     .taskId(task.getId())
-                    .total(total)
-                    .inserted(inserted)
-                    .skipped(skipped)
+                    .total(summary.fetched())
+                    .inserted(summary.inserted())
+                    .skipped(summary.skipped())
                     .build();
         } catch (Exception e) {
             String reason = truncate(e.getMessage());
             log.warn("项目 Commit 解析失败 projectId={} reason={}", projectId, reason);
             finishTask(task.getId(), TASK_FAILED, 0, 0, 0, 0, reason);
             throw new BusinessException("Commit 解析失败：" + reason);
+        }
+    }
+
+    @Override
+    public CommitImportSummary importRecent(Long projectId, BiConsumer<Integer, String> progressSink) {
+        Project project = getExistingProject(projectId);
+        if (!StringUtils.hasText(project.getLocalPath())) {
+            throw new BusinessException(400, "项目尚未同步仓库，请先执行「同步仓库」后再解析 Commit");
+        }
+        report(progressSink, 5, "正在读取 Commit 历史");
+
+        CommitParseDTO engineRequest = new CommitParseDTO(
+                projectId,
+                project.getLocalPath(),
+                StringUtils.hasText(project.getDefaultBranch()) ? project.getDefaultBranch() : "main",
+                DEFAULT_LIMIT
+        );
+        EngineCommitParseResult result = engineCommitClient.parse(engineRequest);
+        List<EngineCommit> commits = result.safeCommits();
+        report(progressSink, 60, "Commit 历史读取完成，开始去重入库");
+
+        Set<String> existingHashes = findExistingHashes(projectId, commits);
+
+        // 预过滤已存在的 hash 后组装实体，批量插入
+        List<CommitInfo> pending = new ArrayList<>();
+        int preSkipped = 0;
+        for (EngineCommit commit : commits) {
+            if (existingHashes.contains(commit.commitHash())) {
+                preSkipped++;
+                continue;
+            }
+            pending.add(toEntity(projectId, commit));
+        }
+
+        int inserted = insertCommits(pending);
+        int skipped = preSkipped + (pending.size() - inserted);
+        int total = result.total() != null ? result.total() : commits.size();
+        report(progressSink, 100, "新增 " + inserted + " 条，跳过 " + skipped + " 条");
+
+        return new CommitImportSummary(total, inserted, skipped);
+    }
+
+    private void report(BiConsumer<Integer, String> sink, int percent, String message) {
+        if (sink == null) {
+            return;
+        }
+        try {
+            sink.accept(percent, message);
+        } catch (Exception ignored) {
+            // 进度回调失败不影响主导入流程
         }
     }
 

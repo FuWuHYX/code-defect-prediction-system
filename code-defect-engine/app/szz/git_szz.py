@@ -19,6 +19,11 @@ from git import GitCommandError, Repo
 
 from app.core.logger import get_logger
 from app.git.diff_parser import _is_binary_patch, _read_raw_entries
+from app.szz.szz_config import (
+    SZZ_BLAME_DETECT_MOVES,
+    SZZ_BLAME_IGNORE_WHITESPACE,
+    SZZ_RENAME_SIMILARITY,
+)
 from app.szz.line_rules import (
     LINE_BLANK,
     LINE_CODE,
@@ -81,7 +86,10 @@ class BlameRecord:
 # ---------------------------------------------------------------
 
 def _patch_chunks_u0(repo: Repo, base: str, target: str) -> List[str]:
-    text = _safe_text(repo.git.diff(base, target, "-M", "--no-ext-diff", "--unified=0"))
+    # B-SZZ：-M<相似度>% 显式开启重命名/移动检测（默认 50%，与 raw entries 对齐）
+    rename_opt = f"-M{int(SZZ_RENAME_SIMILARITY)}%"
+    text = _safe_text(repo.git.diff(
+        base, target, rename_opt, "--no-ext-diff", "--unified=0"))
     if not text:
         return []
     chunks: List[str] = []
@@ -190,16 +198,31 @@ def get_fix_file_changes(repo: Repo, parent_sha: str, fix_sha: str) -> List[File
 # 父版本批量 blame
 # ---------------------------------------------------------------
 
-def blame_parent_file(repo: Repo, parent_sha: str, file_path: str) -> Dict[int, BlameRecord]:
-    """一次性 blame 父版本某文件全部行（-w 忽略空白），返回 {父版本行号: 记录}。
+def blame_parent_file(
+    repo: Repo,
+    parent_sha: str,
+    file_path: str,
+    *,
+    ignore_whitespace: bool = SZZ_BLAME_IGNORE_WHITESPACE,
+    detect_moves: bool = SZZ_BLAME_DETECT_MOVES,
+) -> Dict[int, BlameRecord]:
+    """一次性 blame 父版本某文件全部行，返回 {父版本行号: 记录}。
 
+    B-SZZ 选项：
+    - ignore_whitespace=True 加 ``-w``：忽略空白差异，格式重排不再误报；
+    - detect_moves=True 加 ``-M``：文件内/文件间移动或复制的行归属原始提交，
+      降低纯搬运行被当作“新引入缺陷行”的噪声。
     porcelain 流：每个被标注行固定输出“头行 + 元信息块(仅首次) + TAB内容行”，
     元信息按 sha 缓存复用；行首 `^` 表示边界提交（根提交）。
     """
+    blame_args = []
+    if ignore_whitespace:
+        blame_args.append("-w")
+    if detect_moves:
+        blame_args.append("-M")
+    blame_args += ["--porcelain", parent_sha, "--", file_path]
     try:
-        out = _safe_text(repo.git.blame(
-            "-w", "--porcelain", parent_sha, "--", file_path
-        ))
+        out = _safe_text(repo.git.blame(*blame_args))
     except GitCommandError as e:
         detail = (e.stderr or e.stdout or str(e)).strip().replace("\n", " ")
         raise SzzGitError(

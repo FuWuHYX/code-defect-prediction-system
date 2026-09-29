@@ -1,6 +1,8 @@
 package com.codedefect.server.controller;
 
+import com.codedefect.server.audit.OperationLog;
 import com.codedefect.server.common.Result;
+import com.codedefect.server.security.DataScopeService;
 import com.codedefect.server.service.PredictionService;
 import com.codedefect.server.vo.PredictionShapVO;
 import com.codedefect.server.vo.PredictionVO;
@@ -27,14 +29,17 @@ import org.springframework.web.bind.annotation.RestController;
 public class PredictionController {
 
     private final PredictionService predictionService;
+    private final DataScopeService dataScopeService;
 
     /**
      * 发起在线预测（重复调用为同一 commit+model 更新当前结果，不产生重复记录）。
      */
+    @OperationLog(operation = "PREDICT", module = "PREDICTION", bizIdParam = "commitId")
     @PostMapping("/{commitId}")
     public Result<PredictionVO> predict(
             @PathVariable Long commitId,
             @RequestParam(required = false, defaultValue = "10") Integer topN) {
+        dataScopeService.requireCommitAccess(commitId);
         PredictionVO vo = predictionService.predict(commitId, topN);
         log.info("预测接口完成 commitId={} status={} risk={}",
                 commitId, vo.getPredictionStatus(), vo.getRiskLevel());
@@ -46,6 +51,7 @@ public class PredictionController {
      */
     @GetMapping("/{commitId}")
     public Result<PredictionVO> latest(@PathVariable Long commitId) {
+        dataScopeService.requireCommitAccess(commitId);
         return Result.success(predictionService.getLatest(commitId));
     }
 
@@ -56,6 +62,7 @@ public class PredictionController {
     public Result<PredictionShapVO> shap(
             @PathVariable Long commitId,
             @RequestParam(required = false, defaultValue = "10") Integer topN) {
+        dataScopeService.requireCommitAccess(commitId);
         return Result.success(predictionService.getShap(commitId, topN));
     }
 
@@ -63,11 +70,15 @@ public class PredictionController {
      * 生成 / 重新生成 LLM 风险解释（更新当前 prediction_result 的 LLM 字段，
      * 不新增记录、不修改 Final Fusion 预测结果；LLM 失败返回错误并落 FAILED 状态）。
      */
+    @OperationLog(operation = "LLM_EXPLAIN", module = "PREDICTION", bizIdParam = "commitId")
     @PostMapping("/{commitId}/explanation")
     public Result<PredictionVO> explanation(
             @PathVariable Long commitId,
-            @RequestParam(required = false, defaultValue = "10") Integer topN) {
-        PredictionVO vo = predictionService.generateExplanation(commitId, topN);
+            @RequestParam(required = false, defaultValue = "10") Integer topN,
+            @RequestParam(required = false, defaultValue = "false") Boolean refresh) {
+        dataScopeService.requireCommitAccess(commitId);
+        PredictionVO vo = predictionService.generateExplanation(
+                commitId, topN, Boolean.TRUE.equals(refresh));
         log.info("LLM 解释接口完成 commitId={} explanationStatus={} provider={}",
                 commitId, vo.getExplanationStatus(), vo.getLlmProvider());
         return Result.success(vo);

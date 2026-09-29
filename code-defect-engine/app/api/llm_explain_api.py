@@ -29,11 +29,17 @@ logger = get_logger(__name__)
 def explain_with_llm(
     commit_id: int,
     top_n: int = Query(default=DEFAULT_TOP_N, ge=1, le=MAX_TOP_N),
+    refresh: bool = Query(
+        default=False,
+        description="true 时忽略已缓存解释重新调用 LLM，并覆盖缓存",
+    ),
 ) -> ApiResponse[LlmExplainResponse]:
     """基于 Final Fusion 预测 + SHAP + 实际 Diff 生成六段 LLM 解释。"""
-    logger.info("LLM explain request commit_id=%s top_n=%s", commit_id, top_n)
+    logger.info("LLM explain request commit_id=%s top_n=%s refresh=%s",
+                commit_id, top_n, refresh)
     try:
-        data = execute_llm_explanation(commit_id, top_n=top_n)
+        data = execute_llm_explanation(
+            commit_id, top_n=top_n, force_refresh=refresh)
     except FusionInferenceError as e:
         logger.warning(
             "LLM explain aborted (fusion) commit_id=%s code=%s msg=%s",
