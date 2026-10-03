@@ -7,7 +7,7 @@
           <el-upload :show-file-list="false" :before-upload="beforeAvatarUpload" :http-request="handleUploadAvatar"
             accept=".jpg,.jpeg,.png,.webp" class="hero-upload">
             <div class="hero-avatar-wrap">
-              <el-avatar :size="92" :src="profile.avatar || ''" :style="{ background: identityAvatarColor }"
+              <el-avatar :size="92" :src="previewAvatar" :style="{ background: identityAvatarColor }"
                 class="hero-avatar">
                 {{ avatarInitial(displayName) }}
               </el-avatar>
@@ -387,6 +387,15 @@ const displayName = computed(
 const identityAvatarColor = computed(() =>
   avatarColor(profile.value.id ?? profile.value.username ?? displayName.value)
 )
+
+/**
+ * 头像即时预览：输入框/上传正在编辑的地址（trim 后非空）优先，尚未保存也能先看到效果；
+ * 编辑框清空但未保存时仍回退显示已保存头像，不假装已删除。真正生效以「保存修改」为准。
+ */
+const previewAvatar = computed(() => {
+  const editing = (profileForm.avatar || '').trim()
+  return editing || profile.value.avatar || ''
+})
 
 /** 累计登录成功次数：CountUp 滚动（真实接口字段 loginCount） */
 const { display: loginCountDisplay } = useCountUp(() => profile.value.loginCount ?? 0)

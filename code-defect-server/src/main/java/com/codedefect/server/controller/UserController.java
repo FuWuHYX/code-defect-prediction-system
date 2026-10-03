@@ -55,26 +55,62 @@ public class UserController {
     @PostMapping("/avatar")
     public Result<Map<String, String>> uploadAvatar(@RequestParam("file") MultipartFile file) {
         if (file == null || file.isEmpty()) {
-            throw new BusinessException("请选择头像图片");
+            throw new BusinessException(400, "请选择头像图片");
         }
         if (file.getSize() > AVATAR_MAX_SIZE) {
-            throw new BusinessException("头像图片不能超过 5MB");
+            throw new BusinessException(400, "头像图片不能超过 5MB");
         }
         String original = file.getOriginalFilename();
         String ext = original != null && original.contains(".")
                 ? original.substring(original.lastIndexOf(".")).toLowerCase() : "";
         if (!AVATAR_EXTENSIONS.contains(ext)) {
-            throw new BusinessException("仅支持 png/jpg/jpeg/gif/webp 格式图片");
+            throw new BusinessException(400, "仅支持 png/jpg/jpeg/gif/webp 格式图片");
         }
         try {
+            // 扩展名可伪造，再按文件内容魔数校验，防止上传伪装成图片的可执行/HTML 内容
+            byte[] content = file.getBytes();
+            if (!matchesImageMagic(content, ext)) {
+                throw new BusinessException(400, "文件内容与图片格式不符，请上传真实的图片文件");
+            }
             Path dir = Paths.get(AVATAR_DIR).toAbsolutePath();
             Files.createDirectories(dir);
             String filename = UUID.randomUUID().toString().replace("-", "") + ext;
-            file.transferTo(dir.resolve(filename).toFile());
+            Files.write(dir.resolve(filename), content);
             return Result.success(Map.of("url", "/uploads/avatars/" + filename));
+        } catch (BusinessException e) {
+            throw e;
         } catch (IOException e) {
             log.error("头像上传失败", e);
-            throw new BusinessException("头像上传失败，请稍后重试");
+            throw new BusinessException(500, "头像上传失败，请稍后重试");
+        }
+    }
+
+    /**
+     * 按文件头魔数判定真实图片类型（扩展名仅用于选择匹配规则）：
+     * PNG 89 50 4E 47；JPEG FF D8 FF；GIF 47 49 46 38；
+     * WebP 前四字节为 "RIFF"、第 8~11 字节为 "WEBP"。
+     */
+    private boolean matchesImageMagic(byte[] b, String ext) {
+        if (b == null) {
+            return false;
+        }
+        switch (ext) {
+            case ".png":
+                return b.length >= 8
+                        && (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G';
+            case ".jpg", ".jpeg":
+                return b.length >= 3
+                        && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8
+                        && (b[2] & 0xFF) == 0xFF;
+            case ".gif":
+                return b.length >= 4
+                        && b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8';
+            case ".webp":
+                return b.length >= 12
+                        && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                        && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
+            default:
+                return false;
         }
     }
 

@@ -80,12 +80,13 @@ def split_dataset(
     TIME_BASED（正式实验默认）：
         按 commit_time 升序，较早 (1-test_size) 训练、较晚 test_size 测试，
         测试集时间全部晚于训练集，杜绝未来信息泄漏。
-        commit_time 缺失时回退分层随机并记录警告。
+        commit_time 缺失/非法时直接抛 DataSplitError，绝不静默降级为随机划分。
     STRATIFIED_RANDOM：
         train_test_split + stratify=y（某类别样本数 < 2 时退化为普通划分）。
 
     returns: (X_train, X_test, y_train, y_test, actual_method)
-    raises DataSplitError: 划分后训练集或测试集只有单类别（不生成假指标）。
+    raises DataSplitError: TIME_BASED 缺 commit_time，或划分后某集只有单类别
+        （两种情况都直接失败，不生成假指标）。
     """
     from sklearn.model_selection import train_test_split
 
@@ -105,7 +106,12 @@ def split_dataset(
         return X_train, X_test, y_train, y_test, SPLIT_TIME_BASED
 
     if method == SPLIT_TIME_BASED:
-        logger.warning("TIME_BASED split requested but commit_time missing → fallback to stratified random")
+        # 防泄漏硬约束：请求时间切分却拿不到有效 commit_time 时，绝不静默降级为
+        # 随机划分（随机切分会破坏时间防泄漏假设、抬高指标），直接失败。
+        raise DataSplitError(
+            "TIME_BASED 划分缺少有效的 commit_time：拒绝降级为分层随机划分"
+            "（随机切分会破坏时间防泄漏假设、抬高指标），请先补齐 commit_time"
+        )
 
     stratify: Optional[np.ndarray] = y
     min_class_count = int(np.bincount(y).min())

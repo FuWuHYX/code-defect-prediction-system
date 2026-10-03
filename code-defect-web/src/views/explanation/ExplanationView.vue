@@ -19,8 +19,12 @@
       <div class="page-card-header">
         <span class="page-card-title">SHAP 特征贡献（Final Fusion）</span>
         <div class="shap-tools">
-          <el-input v-if="!routeCommitId" v-model.number="manualCommitId" placeholder="输入 Commit ID"
-            class="commit-input" clearable />
+          <template v-if="!routeCommitId">
+            <el-input v-model.number="manualInput" placeholder="输入 Commit ID" class="commit-input"
+              clearable @keyup.enter="applyManualId" />
+            <el-button type="primary" :icon="Search" :disabled="!manualInput"
+              @click="applyManualId">查询</el-button>
+          </template>
           <el-radio-group v-model="topN" size="small" @change="reload">
             <el-radio-button :label="5">Top 5</el-radio-button>
             <el-radio-button :label="10">Top 10</el-radio-button>
@@ -173,6 +177,10 @@
 
       <!-- 成功 -->
       <template v-else-if="explanation.status === 'SUCCESS'">
+        <!-- LLM 不可用时引擎以本地规则兜底生成解释，显式标注避免误认为真实大模型输出 -->
+        <el-alert v-if="isFallbackExplanation" type="warning" :closable="false" show-icon class="ai-optional-alert"
+          title="当前解释由本地规则引擎兜底生成（LLM 服务未配置或调用失败），非大模型输出，仅供参考" />
+
         <!-- 最终预测结论（以 Final Fusion 为准，LLM 不参与分类） -->
         <div class="conclusion-strip">
           <i class="conclusion-dot" :class="prediction.predictionLabel === 1 ? 'is-danger' : 'is-safe'" />
@@ -278,7 +286,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { InfoFilled, WarningFilled } from '@element-plus/icons-vue'
+import { InfoFilled, Search, WarningFilled } from '@element-plus/icons-vue'
 import AccessResult from '@/components/AccessResult.vue'
 import { generateExplanation, getLatestPrediction, getPredictionShap } from '@/api/prediction'
 import { shapContributionMeta, shapDirectionMeta } from '@/utils/dict'
@@ -293,8 +301,25 @@ const { llmConfigured, llmLoaded, refreshLlmHealth } = useLlmHealth()
 onMounted(refreshLlmHealth)
 
 const routeCommitId = computed(() => route.params.commitId || '')
+// manualInput 为输入框草稿，manualCommitId 为已点「查询」生效的 Commit ID；
+// 二者分离，避免每次击键都触发查询
+const manualInput = ref(null)
 const manualCommitId = ref(null)
 const activeCommitId = computed(() => routeCommitId.value || manualCommitId.value)
+
+function applyManualId() {
+  const id = Number(manualInput.value)
+  if (!Number.isFinite(id) || id <= 0) {
+    ElMessage.warning('请输入有效的 Commit ID')
+    return
+  }
+  // 相同 ID 重复点击不重复请求
+  if (manualCommitId.value === id) {
+    reload()
+    return
+  }
+  manualCommitId.value = id
+}
 
 const topN = ref(10)
 const loading = ref(false)
@@ -337,6 +362,11 @@ const explanation = computed(() => {
     testSuggestion: toList(p.testSuggestion)
   }
 })
+
+/** 本地规则兜底解释：引擎在 LLM 未配置/调用失败时以 provider=local-fallback 生成 */
+const isFallbackExplanation = computed(
+  () => explanation.value.status === 'SUCCESS' && explanation.value.llmProvider === 'local-fallback'
+)
 
 /** 解释状态标签：NOT_GENERATED/GENERATING/SUCCESS/FAILED → 未生成/生成中/生成成功/生成失败 */
 const statusMeta = computed(() => {
@@ -405,7 +435,7 @@ function riskTone(level) {
   return 'is-safe'
 }
 
-async function loadPrediction() {
+async function loadPrediction(seq) {
   const commitId = activeCommitId.value
   if (!commitId) {
     prediction.value = null
@@ -413,15 +443,23 @@ async function loadPrediction() {
   }
   try {
     const res = await getLatestPrediction(commitId)
+    // 过期请求不写入，避免慢响应覆盖新查询
+    if (seq != null && seq !== loadSeq) return
     prediction.value = res.code === 200 && res.data ? res.data : null
   } catch (e) {
+    if (seq != null && seq !== loadSeq) return
     prediction.value = null
   }
 }
 
+// 查询序号：每次 reload 递增；响应返回时若已不是最新序号则丢弃，
+// 避免慢响应覆盖新查询（切换 commit / topN 竞态）
+let loadSeq = 0
+
 async function reload() {
   const commitId = activeCommitId.value
   if (!commitId) return
+  const seq = ++loadSeq
   loading.value = true
   errorMessage.value = ''
   accessError.value = ''
@@ -431,8 +469,10 @@ async function reload() {
     // SHAP 与预测结果（含解释状态）并行加载，互不阻塞
     const [shapSettled] = await Promise.allSettled([
       getPredictionShap(commitId, topN.value),
-      loadPrediction()
+      loadPrediction(seq)
     ])
+    // 期间已发起更新的查询：丢弃本次过期响应，避免覆盖新数据
+    if (seq !== loadSeq) return
     if (shapSettled.status === 'fulfilled') {
       const res = shapSettled.value
       if (res && res.code === 200 && res.data) {
@@ -451,7 +491,10 @@ async function reload() {
       }
     }
   } finally {
-    loading.value = false
+    // 仅最新一次查询负责收尾 loading，避免旧请求提前关掉新查询的加载态
+    if (seq === loadSeq) {
+      loading.value = false
+    }
   }
 }
 
@@ -479,7 +522,8 @@ watch([routeCommitId, activeCommitId], () => {
   if (activeCommitId.value) {
     reload()
   } else {
-    // 从 /explanation/:id 切回 /explanation 时清空残留展示
+    // 从 /explanation/:id 切回 /explanation 时清空输入草稿与残留展示
+    manualInput.value = null
     manualCommitId.value = null
     shap.value = null
     prediction.value = null

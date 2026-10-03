@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -78,6 +79,13 @@ public class EngineExplanationClient {
             return response.data();
         } catch (EngineExplanationException e) {
             throw e;
+        } catch (HttpClientErrorException e) {
+            // 引擎 4xx（如 top_n 越界触发 FastAPI 422）为请求参数错误，不误报引擎不可用
+            log.warn("Engine 拒绝解释请求 status={} body={}",
+                    e.getStatusCode(), e.getResponseBodyAsString());
+            throw new EngineExplanationException(
+                    "引擎拒绝请求（参数错误）：" + e.getResponseBodyAsString(),
+                    "ENGINE_BAD_REQUEST", e);
         } catch (RestClientException e) {
             log.warn("调用 Engine LLM 解释失败：{}", e.getMessage());
             throw new EngineExplanationException(

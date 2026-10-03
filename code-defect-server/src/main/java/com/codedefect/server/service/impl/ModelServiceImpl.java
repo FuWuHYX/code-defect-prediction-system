@@ -14,6 +14,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.codedefect.server.client.EngineFusionTrainClient;
 import com.codedefect.server.client.EngineFusionTrainClient.EngineFusionTask;
@@ -34,6 +35,7 @@ import com.codedefect.server.mapper.CommitInfoMapper;
 import com.codedefect.server.mapper.FeatureDataMapper;
 import com.codedefect.server.mapper.ModelInfoMapper;
 import com.codedefect.server.mapper.PredictionResultMapper;
+import com.codedefect.server.mapper.SysOperationLogMapper;
 import com.codedefect.server.security.LoginUser;
 import com.codedefect.server.security.SecurityUtils;
 import com.codedefect.server.service.FusionModelResolver;
@@ -94,6 +96,7 @@ public class ModelServiceImpl implements ModelService {
     private final FeatureDataMapper featureDataMapper;
     private final ModelInfoMapper modelInfoMapper;
     private final PredictionResultMapper predictionResultMapper;
+    private final SysOperationLogMapper sysOperationLogMapper;
     private final EngineModelClient engineModelClient;
     private final LabelService labelService;
     private final FusionModelResolver fusionModelResolver;
@@ -414,12 +417,13 @@ public class ModelServiceImpl implements ModelService {
         modelInfoMapper.updateById(patch);
     }
 
-    /** 一次性加载全部被 prediction_result 引用的 model_id（预测结果量级有限，取单列即可）。 */
+    /** 一次性加载全部被 prediction_result 引用的 model_id（DISTINCT 去重单列，避免全表拉取）。 */
     private Set<Long> loadReferencedModelIds() {
-        return predictionResultMapper.selectList(new LambdaQueryWrapper<PredictionResult>()
-                        .select(PredictionResult::getModelId))
-                .stream()
-                .map(PredictionResult::getModelId)
+        List<Object> ids = predictionResultMapper.selectObjs(
+                new QueryWrapper<PredictionResult>().select("DISTINCT model_id"));
+        return ids.stream()
+                .filter(java.util.Objects::nonNull)
+                .map(v -> ((Number) v).longValue())
                 .collect(Collectors.toSet());
     }
 
@@ -439,12 +443,12 @@ public class ModelServiceImpl implements ModelService {
         String group = request != null && StringUtils.hasText(request.getFeatureGroup())
                 ? request.getFeatureGroup().trim().toUpperCase() : DEFAULT_FEATURE_GROUP;
         if (!GROUP_MODELS.containsKey(group)) {
-            throw new BusinessException("训练失败：未知特征组 " + group + "（可选 CODE/HISTORY/FUSION）");
+            throw new BusinessException(400, "训练失败：未知特征组 " + group + "（可选 CODE/HISTORY/FUSION）");
         }
         String splitMethod = request != null && StringUtils.hasText(request.getSplitMethod())
                 ? request.getSplitMethod().trim().toUpperCase() : DEFAULT_SPLIT_METHOD;
         if (!"TIME_BASED".equals(splitMethod) && !"STRATIFIED_RANDOM".equals(splitMethod)) {
-            throw new BusinessException("训练失败：未知划分方式 " + splitMethod + "（可选 TIME_BASED/STRATIFIED_RANDOM）");
+            throw new BusinessException(400, "训练失败：未知划分方式 " + splitMethod + "（可选 TIME_BASED/STRATIFIED_RANDOM）");
         }
 
         List<TrainingSampleDTO> samples = buildSamples(featureVersion);
@@ -523,7 +527,7 @@ public class ModelServiceImpl implements ModelService {
      */
     private void checkSamples(List<TrainingSampleDTO> samples) {
         if (samples.isEmpty()) {
-            throw new BusinessException("训练失败：有效标注样本不足（无含合法 label_source 标签且含特征数据的 Commit），"
+            throw new BusinessException(400, "训练失败：有效标注样本不足（无含合法 label_source 标签且含特征数据的 Commit），"
                     + "请管理员先在「项目详情 → 缺陷标注」完成 SZZ 标注");
         }
         long positive = samples.stream().filter(s -> Integer.valueOf(1).equals(s.label())).count();
@@ -532,7 +536,7 @@ public class ModelServiceImpl implements ModelService {
             String hint = positive == 0
                     ? "当前没有缺陷正样本（defect_label=1），请先在「项目详情 → 缺陷标注」运行 SZZ 并审核写入"
                     : "当前没有正常负样本（defect_label=0），请先同步并标注正常 Commit";
-            throw new BusinessException(
+            throw new BusinessException(400,
                     String.format("训练失败：缺少正样本或负样本（positive=%d, negative=%d）。%s",
                             positive, negative, hint));
         }
@@ -540,6 +544,10 @@ public class ModelServiceImpl implements ModelService {
 
     /**
      * 依据 model_info 现有版本号计算下一个版本（v1, v2, ...），按 model_code 独立递增。
+     *
+     * <p>删除为物理删除，行消失会让版本号被复用（并覆盖 Engine 侧同名模型文件）；
+     * 故同时取「现存行最大版本」与「MODEL_DELETE 审计快照中最大版本」的较大者 +1，
+     * 保证版本号单调不减、绝不复用。</p>
      */
     private String nextModelVersion(String modelCode) {
         List<String> versions = modelInfoMapper.selectList(new LambdaQueryWrapper<ModelInfo>()
@@ -551,6 +559,10 @@ public class ModelServiceImpl implements ModelService {
                 .filter(Matcher::matches)
                 .mapToInt(m -> Integer.parseInt(m.group(1)))
                 .max().orElse(0);
+        Integer deletedMax = sysOperationLogMapper.selectMaxDeletedModelVersion(modelCode);
+        if (deletedMax != null && deletedMax > max) {
+            max = deletedMax;
+        }
         return "v" + (max + 1);
     }
 
@@ -615,7 +627,8 @@ public class ModelServiceImpl implements ModelService {
     private void exportExperimentResult(TrainContext ctx, List<String> versions,
                                         List<EngineTrainResult> results) {
         try {
-            LabelStatsVO stats = labelService.stats();
+            // 训练/对比实验为 ADMIN-only 路径，实验结果留存使用全量标签统计
+            LabelStatsVO stats = labelService.stats(null);
             Map<String, Object> payload = new LinkedHashMap<>();
 
             Map<String, Object> labelStatistics = new LinkedHashMap<>();
@@ -715,7 +728,14 @@ public class ModelServiceImpl implements ModelService {
         ModelVO vo = toVO(info);
         vo.setIsActivated(activeId != null && activeId.equals(info.getId()));
         vo.setReferenced(referencedIds.contains(info.getId()));
-        vo.setFileExists(fusionModelResolver.modelFileExists(info));
+        // 文件存在性仅对可激活的 Final Fusion 候选有意义，其余模型跳过磁盘探测（减少列表 IO）
+        boolean activationCandidate = MODEL_TYPE_FUSION.equals(info.getModelType())
+                && FusionModelResolver.FINAL_FUSION_CODES.contains(info.getModelCode());
+        vo.setFileExists(!activationCandidate || fusionModelResolver.modelFileExists(info));
+        // 模型文件绝对路径属服务器内部信息：仅 ADMIN 可见，普通用户脱敏
+        if (!SecurityUtils.isAdmin()) {
+            vo.setFilePath(null);
+        }
         return vo;
     }
 

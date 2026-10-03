@@ -69,8 +69,15 @@ class Settings:
     # ---------------------------------------------------------------
 
     # 内部鉴权令牌：由 Spring Boot 通过请求头 X-Engine-Token 携带。
-    # 为空 = 未启用内部鉴权（仅限本地开发，启动时打印告警）；绝不写默认值。
+    # 为空 = 未启用内部鉴权；默认 fail-closed（未配置即拒绝），
+    # 仅当显式设置 ENGINE_ALLOW_UNAUTHENTICATED=true 时才放行（本地开发/测试）。
     INTERNAL_TOKEN: str = os.getenv("ENGINE_INTERNAL_TOKEN", "").strip()
+
+    # 显式开发开关：允许在未配置 ENGINE_INTERNAL_TOKEN 时放行内部接口。
+    # 生产环境必须保持 false，否则未鉴权的 /internal/** 写操作可被任意客户端调用。
+    ALLOW_UNAUTHENTICATED: bool = os.getenv(
+        "ENGINE_ALLOW_UNAUTHENTICATED", "false"
+    ).lower() in ("1", "true", "yes", "on")
 
     # 允许跨域的来源（逗号分隔）。默认只放行本地前端开发端口，
     # 不使用 "*" + allow_credentials 的危险组合；置空表示不允许浏览器跨域。

@@ -1,6 +1,7 @@
 package com.codedefect.server.controller;
 
 import com.codedefect.server.common.Result;
+import com.codedefect.server.security.DataScopeService;
 import com.codedefect.server.service.LabelService;
 import com.codedefect.server.vo.LabelStatsVO;
 import lombok.RequiredArgsConstructor;
@@ -12,8 +13,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 标签治理接口：
- * GET  /api/labels/stats             标签分布统计（含临时标签识别）
- * POST /api/labels/cleanup-temporary 清理临时测试标签（置回 NULL）
+ * GET  /api/labels/stats             标签分布统计（含临时标签识别，按数据范围收口）
+ * POST /api/labels/cleanup-temporary 清理临时测试标签（置回 NULL，仅 ADMIN）
  */
 @Slf4j
 @RestController
@@ -22,13 +23,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class LabelController {
 
     private final LabelService labelService;
+    private final DataScopeService dataScopeService;
 
     /**
      * 标签治理统计：Commit 总数、各 defect_label 数量、各 label_source 数量。
+     * ADMIN 全量；USER 仅统计自己可见项目，避免跨用户数据泄露。
      */
     @GetMapping("/stats")
     public Result<LabelStatsVO> stats() {
-        return Result.success(labelService.stats());
+        return Result.success(labelService.stats(dataScopeService.visibleProjectIds()));
     }
 
     /**

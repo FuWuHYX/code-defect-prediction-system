@@ -5,15 +5,20 @@ import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.BindException;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 
 import java.util.stream.Collectors;
 
@@ -25,18 +30,23 @@ import java.util.stream.Collectors;
 public class GlobalExceptionHandler {
 
     /**
-     * 业务异常
+     * 业务异常：HTTP 状态码与 body.code 保持一致（400/401/403/404/409/412/5xx），
+     * 便于网关、监控与前端按 response.status 判定；无法映射的码回落 HTTP 200。
      */
     @ExceptionHandler(BusinessException.class)
-    public Result<Object> handleBusinessException(BusinessException e) {
+    public ResponseEntity<Result<Object>> handleBusinessException(BusinessException e) {
         log.warn("业务异常：{}", e.getMessage());
-        return Result.fail(e.getCode(), e.getMessage(), e.getData());
+        HttpStatus status = HttpStatus.resolve(e.getCode());
+        HttpStatus httpStatus = status == null ? HttpStatus.OK : status;
+        return ResponseEntity.status(httpStatus)
+                .body(Result.fail(e.getCode(), e.getMessage(), e.getData()));
     }
 
     /**
      * 唯一键冲突（如 projectKey 已存在，含历史逻辑删除记录占用唯一索引的情况）
      */
     @ExceptionHandler(DuplicateKeyException.class)
+    @ResponseStatus(HttpStatus.CONFLICT)
     public Result<Void> handleDuplicateKey(DuplicateKeyException e) {
         log.warn("唯一键冲突：{}", e.getMessage());
         return Result.fail(409, "数据唯一标识冲突，可能已存在相同项目标识");
@@ -105,6 +115,47 @@ public class GlobalExceptionHandler {
     public Result<Void> handleNotReadable(HttpMessageNotReadableException e) {
         log.warn("请求体解析失败：{}", e.getMessage());
         return Result.fail(400, "请求体格式错误");
+    }
+
+    /**
+     * 请求方法不支持（如对仅支持 GET 的接口发起 POST）→ 405，
+     * 否则会落入兜底异常被误报为 500
+     */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    @ResponseStatus(HttpStatus.METHOD_NOT_ALLOWED)
+    public Result<Void> handleMethodNotSupported(HttpRequestMethodNotSupportedException e) {
+        log.warn("请求方法不支持：{}", e.getMessage());
+        return Result.fail(405, "请求方法不支持：" + e.getMethod());
+    }
+
+    /**
+     * 缺少必填查询/表单参数 → 400
+     */
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleMissingParam(MissingServletRequestParameterException e) {
+        log.warn("缺少必填参数：{}", e.getParameterName());
+        return Result.fail(400, "缺少必填参数：" + e.getParameterName());
+    }
+
+    /**
+     * 缺少必填请求头 → 400
+     */
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleMissingHeader(MissingRequestHeaderException e) {
+        log.warn("缺少必填请求头：{}", e.getHeaderName());
+        return Result.fail(400, "缺少必填请求头：" + e.getHeaderName());
+    }
+
+    /**
+     * 上传文件超过大小限制（如头像超过 5MB）→ 400
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Result<Void> handleMaxUploadSize(MaxUploadSizeExceededException e) {
+        log.warn("上传文件超过大小限制：{}", e.getMessage());
+        return Result.fail(400, "上传文件过大，请压缩后重试");
     }
 
     /**

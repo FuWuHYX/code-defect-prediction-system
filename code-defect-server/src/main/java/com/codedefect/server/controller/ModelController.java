@@ -9,6 +9,7 @@ import com.codedefect.server.service.ModelService;
 import com.codedefect.server.service.SemanticModelService;
 import com.codedefect.server.vo.FusionTrainTaskVO;
 import com.codedefect.server.vo.ModelVO;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -45,7 +46,7 @@ public class ModelController {
      */
     @OperationLog(operation = "MODEL_TRAIN", module = "MODEL", recordParams = false)
     @PostMapping("/train")
-    public Result<ModelVO> train(@RequestBody(required = false) ModelTrainRequestDTO request) {
+    public Result<ModelVO> train(@RequestBody(required = false) @Valid ModelTrainRequestDTO request) {
         ModelVO vo = modelService.train(request);
         log.info("模型训练接口完成 modelId={} version={}", vo.getId(), vo.getModelVersion());
         return Result.success(vo);
@@ -57,7 +58,7 @@ public class ModelController {
      */
     @OperationLog(operation = "MODEL_COMPARE", module = "MODEL", recordParams = false)
     @PostMapping("/compare")
-    public Result<List<ModelVO>> compare(@RequestBody(required = false) ModelTrainRequestDTO request) {
+    public Result<List<ModelVO>> compare(@RequestBody(required = false) @Valid ModelTrainRequestDTO request) {
         List<ModelVO> models = modelService.compare(request);
         log.info("对比实验接口完成 count={}", models.size());
         return Result.success(models);
@@ -70,7 +71,7 @@ public class ModelController {
      */
     @OperationLog(operation = "SEMANTIC_TRAIN", module = "MODEL", recordParams = false)
     @PostMapping("/semantic/train")
-    public Result<ModelVO> trainSemantic(@RequestBody(required = false) ModelTrainRequestDTO request) {
+    public Result<ModelVO> trainSemantic(@RequestBody(required = false) @Valid ModelTrainRequestDTO request) {
         ModelVO vo = semanticModelService.train(request);
         log.info("CodeBERT 语义模型训练接口完成 modelId={} version={}", vo.getId(), vo.getModelVersion());
         return Result.success(vo);

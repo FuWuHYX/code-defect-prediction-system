@@ -5,6 +5,7 @@ import java.util.Map;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -49,6 +50,12 @@ public class EngineAnalysisClient {
             return unwrap(response, "混淆指标查询失败");
         } catch (EngineAnalysisException e) {
             throw e;
+        } catch (HttpClientErrorException e) {
+            // 引擎 4xx（如 FastAPI 422 参数校验）为请求错误，归一为 400，不误报引擎不可用
+            log.warn("Engine 拒绝混淆指标请求 status={} body={}",
+                    e.getStatusCode(), e.getResponseBodyAsString());
+            throw new EngineAnalysisException(
+                    "引擎拒绝请求（参数错误）：" + e.getResponseBodyAsString(), e, 400);
         } catch (RestClientException e) {
             log.warn("调用 Engine 混淆指标失败：{}", e.getMessage());
             throw new EngineAnalysisException("AI 引擎不可用：" + e.getMessage(), e, null);
@@ -76,6 +83,12 @@ public class EngineAnalysisClient {
             return unwrap(response, "全局 SHAP 查询失败");
         } catch (EngineAnalysisException e) {
             throw e;
+        } catch (HttpClientErrorException e) {
+            // 引擎 4xx（如 topN 越界触发 FastAPI 422）为请求错误，归一为 400，不误报引擎不可用
+            log.warn("Engine 拒绝全局 SHAP 请求 status={} body={}",
+                    e.getStatusCode(), e.getResponseBodyAsString());
+            throw new EngineAnalysisException(
+                    "引擎拒绝请求（参数错误）：" + e.getResponseBodyAsString(), e, 400);
         } catch (RestClientException e) {
             log.warn("调用 Engine 全局 SHAP 失败：{}", e.getMessage());
             throw new EngineAnalysisException("AI 引擎不可用：" + e.getMessage(), e, null);

@@ -82,11 +82,43 @@ public class SzzLabelServiceImpl implements SzzLabelService {
             throw new BusinessException(400, "SZZ 任务 id 不能为空");
         }
         try {
-            return toTaskVO(engineSzzClient.getTask(taskId.trim()));
+            EngineSzzClient.EngineSzzTask task = engineSzzClient.getTask(taskId.trim());
+            // 项目归属收口：由引擎任务携带的 projectId 反查归属，USER 越权访问返回 403
+            Long projectId = extractProjectId(task);
+            if (projectId != null) {
+                requireProject(projectId);
+            }
+            return toTaskVO(task);
         } catch (EngineSzzClient.EngineSzzException e) {
             log.warn("SZZ 任务查询失败 taskId={} reason={}", taskId, e.getMessage());
             throw toBusiness(e);
         }
+    }
+
+    /** 从引擎任务快照中还原所属项目 id（stats.projectId 优先，result.projectId 兜底）。 */
+    private Long extractProjectId(EngineSzzClient.EngineSzzTask task) {
+        if (task == null) {
+            return null;
+        }
+        Long fromStats = asLong(task.stats() == null ? null : task.stats().get("projectId"));
+        if (fromStats != null) {
+            return fromStats;
+        }
+        return task.result() == null ? null : asLong(task.result().get("projectId"));
+    }
+
+    private Long asLong(Object value) {
+        if (value instanceof Number n) {
+            return n.longValue();
+        }
+        if (value instanceof String s && !s.isBlank()) {
+            try {
+                return Long.parseLong(s.trim());
+            } catch (NumberFormatException ignored) {
+                return null;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -98,8 +130,8 @@ public class SzzLabelServiceImpl implements SzzLabelService {
         if (page < 1) {
             throw new BusinessException(400, "page 必须从 1 开始");
         }
-        if (pageSize < 0 || pageSize > 200) {
-            throw new BusinessException(400, "pageSize 取值范围为 0..200（0 表示不分页）");
+        if (pageSize < 1 || pageSize > 200) {
+            throw new BusinessException(400, "pageSize 取值范围为 1..200");
         }
         if (evidenceLimit < 1 || evidenceLimit > 200) {
             throw new BusinessException(400, "evidenceLimit 取值范围为 1..200");
@@ -147,6 +179,9 @@ public class SzzLabelServiceImpl implements SzzLabelService {
     public Map<String, Object> labelStats(Long projectId) {
         if (projectId != null) {
             requireProject(projectId);
+        } else if (dataScopeService.visibleProjectIds() != null) {
+            // 全局统计跨项目聚合，仅 ADMIN（visibleProjectIds()==null）可访问
+            throw new BusinessException(403, "无权限查看全局标签统计");
         }
         try {
             return engineSzzClient.getLabelStats(projectId);

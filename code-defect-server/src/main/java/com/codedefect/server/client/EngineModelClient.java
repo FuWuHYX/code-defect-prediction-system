@@ -48,14 +48,19 @@ public class EngineModelClient {
                     .retrieve()
                     .body(EngineTrainResponse.class);
 
-            if (response == null || response.data() == null) {
+            if (response == null) {
                 throw new EngineModelException("引擎训练响应为空");
             }
+            // 先判定业务 code，避免引擎以 code=400/409 + message + data=null 返回
+            // 预检失败原因时被“响应为空”吞掉真实提示。
             if (!Integer.valueOf(200).equals(response.code())) {
                 throw new EngineModelException(
                         response.message() != null && !response.message().isBlank()
-                                ? response.message()
-                                : "模型训练失败（引擎未返回错误原因）");
+                            ? response.message()
+                            : "模型训练失败（引擎未返回错误原因）");
+            }
+            if (response.data() == null) {
+                throw new EngineModelException("引擎训练响应为空");
             }
             return response.data();
         } catch (EngineModelException e) {

@@ -62,6 +62,12 @@
             <artifactId>spring-boot-starter-aop</artifactId>
         </dependency>
 
+        <!-- Actuator：仅暴露 /actuator/health 供服务控制台 Manager 做就绪探活（不开放其他端点） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
         <!-- JJWT（JWT 生成 / 解析 / 过期校验） -->
         <dependency>
             <groupId>io.jsonwebtoken</groupId>

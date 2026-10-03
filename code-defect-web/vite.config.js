@@ -1,11 +1,41 @@
 import { fileURLToPath, URL } from "node:url";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
+// 项目根目录（vite.config.js 位于 code-defect-web/ 下）
+const PROJECT_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
+const MANAGER_RUNTIME_FILE = path.join(PROJECT_ROOT, ".manager-runtime.json");
+
+/**
+ * 仅开发期生效：把 Manager 运行时发现文件（含 8123 被占用后自动顺延的实际端口）
+ * 以同源接口暴露给浏览器：GET /manager-runtime -> {host,port,pid,startedAt}。
+ * 浏览器无法读取本地文件，故由 Vite 开发服务器代读；不引入任何依赖。
+ */
+function managerRuntimePlugin() {
+  return {
+    name: "manager-runtime-discovery",
+    configureServer(server) {
+      server.middlewares.use("/manager-runtime", (req, res) => {
+        try {
+          const body = readFileSync(MANAGER_RUNTIME_FILE, "utf-8");
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.statusCode = 200;
+          res.end(body);
+        } catch {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ code: 404, message: "manager runtime file not found" }));
+        }
+      });
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [vue()],
+  plugins: [vue(), managerRuntimePlugin()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

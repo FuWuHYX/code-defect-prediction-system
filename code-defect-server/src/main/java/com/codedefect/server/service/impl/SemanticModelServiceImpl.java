@@ -25,6 +25,7 @@ import com.codedefect.server.exception.BusinessException;
 import com.codedefect.server.mapper.CommitInfoMapper;
 import com.codedefect.server.mapper.ModelInfoMapper;
 import com.codedefect.server.mapper.ProjectMapper;
+import com.codedefect.server.mapper.SysOperationLogMapper;
 import com.codedefect.server.service.SemanticModelService;
 import com.codedefect.server.vo.ModelVO;
 import lombok.RequiredArgsConstructor;
@@ -64,11 +65,17 @@ public class SemanticModelServiceImpl implements SemanticModelService {
     private final CommitInfoMapper commitInfoMapper;
     private final ProjectMapper projectMapper;
     private final ModelInfoMapper modelInfoMapper;
+    private final SysOperationLogMapper sysOperationLogMapper;
     private final EngineSemanticClient engineSemanticClient;
     private final TransactionTemplate transactionTemplate;
 
+    /**
+     * synchronized：版本号计算（nextModelVersion）、Engine 训练、model_info
+     * 插入之间存在窗口，并发训练可能取到相同 model_version 并互相覆盖模型文件；
+     * 语义训练本身是重操作，串行化开销可接受（与 ModelServiceImpl 一致）。
+     */
     @Override
-    public ModelVO train(ModelTrainRequestDTO request) {
+    public synchronized ModelVO train(ModelTrainRequestDTO request) {
         double testSize = request != null && request.getTestSize() != null
                 ? request.getTestSize() : DEFAULT_TEST_SIZE;
         int randomState = request != null && request.getRandomState() != null
@@ -76,7 +83,7 @@ public class SemanticModelServiceImpl implements SemanticModelService {
         String splitMethod = request != null && StringUtils.hasText(request.getSplitMethod())
                 ? request.getSplitMethod().trim().toUpperCase() : DEFAULT_SPLIT_METHOD;
         if (!"TIME_BASED".equals(splitMethod) && !"STRATIFIED_RANDOM".equals(splitMethod)) {
-            throw new BusinessException("训练失败：未知划分方式 " + splitMethod
+            throw new BusinessException(400, "训练失败：未知划分方式 " + splitMethod
                     + "（可选 TIME_BASED/STRATIFIED_RANDOM）");
         }
 
@@ -87,12 +94,12 @@ public class SemanticModelServiceImpl implements SemanticModelService {
                 .orderByAsc(CommitInfo::getCommitTime)
                 .orderByAsc(CommitInfo::getId));
         if (commits.isEmpty()) {
-            throw new BusinessException("训练失败：有效标注样本不足（无已治理标签的 Commit）");
+            throw new BusinessException(400, "训练失败：有效标注样本不足（无已治理标签的 Commit）");
         }
         long positive = commits.stream().filter(c -> Integer.valueOf(1).equals(c.getDefectLabel())).count();
         long negative = commits.stream().filter(c -> Integer.valueOf(0).equals(c.getDefectLabel())).count();
         if (positive == 0 || negative == 0) {
-            throw new BusinessException(String.format(
+            throw new BusinessException(400, String.format(
                     "训练失败：缺少正样本或负样本（positive=%d, negative=%d）", positive, negative));
         }
 
@@ -104,14 +111,14 @@ public class SemanticModelServiceImpl implements SemanticModelService {
         for (CommitInfo commit : commits) {
             Project project = projectMap.get(commit.getProjectId());
             if (project == null || !StringUtils.hasText(project.getLocalPath())) {
-                throw new BusinessException(
+                throw new BusinessException(400,
                         "训练失败：Commit 所属项目未同步本地仓库（projectId=" + commit.getProjectId() + "），请先同步仓库");
             }
             String path = project.getLocalPath().trim();
             if (firstPath == null) {
                 firstPath = path;
             } else if (!firstPath.equals(path)) {
-                throw new BusinessException(
+                throw new BusinessException(400,
                         "训练失败：当前阶段 CodeBERT 语义模型仅支持同一仓库的标注样本，检测到多个本地仓库："
                                 + firstPath + " / " + path);
             }
@@ -152,6 +159,10 @@ public class SemanticModelServiceImpl implements SemanticModelService {
 
     /**
      * 依据 model_info 现有版本号计算 codebert-semantic 的下一个版本（v1, v2, ...）。
+     *
+     * 同时取已删除模型保存在 sys_operation_log 中的最大版本号（删除快照），
+     * 避免删除某版本后重训又拿到已用过的版本号而覆盖/冲突模型文件。
+     * 调用方 train 已 synchronized，保证计算-训练-插入串行。
      */
     private String nextModelVersion() {
         List<String> versions = modelInfoMapper.selectList(new LambdaQueryWrapper<ModelInfo>()
@@ -163,6 +174,10 @@ public class SemanticModelServiceImpl implements SemanticModelService {
                 .filter(Matcher::matches)
                 .mapToInt(m -> Integer.parseInt(m.group(1)))
                 .max().orElse(0);
+        Integer deletedMax = sysOperationLogMapper.selectMaxDeletedModelVersion(MODEL_CODE);
+        if (deletedMax != null && deletedMax > max) {
+            max = deletedMax;
+        }
         return "v" + (max + 1);
     }
 

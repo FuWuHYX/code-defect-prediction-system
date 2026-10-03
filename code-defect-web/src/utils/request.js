@@ -56,6 +56,14 @@ function toBizError(res, config) {
   return bizError
 }
 
+/**
+ * 登录接口自身返回 401 表示「凭证被拒」（用户名/密码错误），
+ * 不是「会话过期」：不能清态跳转，否则登录页会整页刷新、吞掉错误提示。
+ */
+function isAuthLoginAttempt(config) {
+  return Boolean(config?.url && config.url.includes('/auth/login'))
+}
+
 request.interceptors.response.use(
   (response) => {
     const res = response.data
@@ -67,9 +75,13 @@ request.interceptors.response.use(
       return res
     }
 
-    // 401 无论是否 silent 都必须清态回登录页，避免身份残留
+    // 401 必须清态回登录页，避免身份残留；但登录接口的 401 是凭证错误，仅提示
     if (res.code === 401) {
-      redirectToLogin()
+      if (isAuthLoginAttempt(response.config)) {
+        ElMessage.error(res.message || '用户名或密码错误')
+      } else {
+        redirectToLogin()
+      }
       return Promise.reject(toBizError(res, response.config))
     }
 
@@ -85,9 +97,16 @@ request.interceptors.response.use(
   (error) => {
     const status = error.response?.status
 
-    // HTTP 401：无论是否 silent 都必须清理登录态并回登录页，
-    // 避免 silent 轮询/健康检查在会话失效后把用户留在死会话页面（silent 仅免提示）
+    // HTTP 401：会话失效需清理登录态并回登录页；
+    // 但登录接口自身的 401 是凭证被拒，保留表单状态，仅提示后端错误信息
     if (status === 401) {
+      if (isAuthLoginAttempt(error.config)) {
+        if (!error.config?.silent) {
+          ElMessage.error(error.response?.data?.message || '用户名或密码错误')
+        }
+        return Promise.reject(error)
+      }
+      // 避免 silent 轮询/健康检查在会话失效后把用户留在死会话页面（silent 仅免提示）
       redirectToLogin(!error.config?.silent)
       return Promise.reject(error)
     }

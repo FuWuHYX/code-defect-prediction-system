@@ -44,7 +44,7 @@ code-defect-server/
     │       ├── controller/         # 16 个 REST 控制器
     │       ├── service/ + impl/    # 业务接口与实现
     │       ├── client/             # 12 个 Engine*Client：调用 FastAPI 的 HTTP 客户端
-    │       ├── entity/ mapper/     # MyBatis-Plus 实体与 Mapper（10 张表）
+    │       ├── entity/ mapper/     # MyBatis-Plus 实体与 Mapper（11 张 DDL 表）
     │       ├── dto/ vo/            # 请求 DTO（含 Bean Validation）与出参 VO
     │       ├── audit/              # @OperationLog + AOP 切面，操作审计落 sys_operation_log
     │       ├── scan/               # 定时/手动全量扫描（调度配置、进度总线、快照）
@@ -87,7 +87,7 @@ code-defect-server/
 # 或在本目录单独启动
 .\mvnw.cmd spring-boot:run
 
-# 全量测试（当前基线 145 个，全部通过）
+# 全量测试（当前基线 149 个 @Test，全部通过）
 .\mvnw.cmd -q test
 
 # 单个测试类
@@ -149,9 +149,30 @@ Prediction / Model / Semantic / FusionTrain / Explanation / Szz / Analysis），
 
 ## 数据库
 
-10 张表：`sys_user`、`project`、`commit_info`、`commit_file`、`feature_data`、
-`model_info`、`prediction_result`、`shap_result`、`analysis_task`、`sys_operation_log`。
-统一下划线命名、`is_deleted` 逻辑删除（MyBatis-Plus 全局配置）、`create_time/update_time` 自动维护。
+初始化 DDL（`code_defect_prediction_db.sql`）含 **11 张表**，本服务有对应实体/Mapper：
+`sys_user`、`project`、`commit_info`、`commit_file`、`feature_data`、
+`model_info`、`prediction_result`、`shap_result`、`analysis_task`、
+`sys_operation_log`、`szz_review_decision`（SZZ 人工审核决策，无物理外键，
+仅唯一键 `(project_id, commit_id)`）。
+
+另有第 12 张 **`external_dataset_sample`**（外部公开数据集 MOJ_SDP 留档）由 Python 引擎
+导入脚本 `CREATE TABLE IF NOT EXISTS` 自动建立，**本服务无实体、不读写、不进 Final Fusion
+训练宇宙**，删除也不影响线上功能。
+
+主干关系：`sys_user ─< project ─< commit_info ─< commit_file / feature_data /
+prediction_result(>─ model_info RESTRICT) ─< shap_result`；`analysis_task`、
+`sys_operation_log` 为旁路表。统一下划线命名、`is_deleted` 逻辑删除（MyBatis-Plus
+全局配置）、`create_time/update_time` 自动维护。缺陷标签的唯一权威来源是
+`commit_info.defect_label`（1 缺陷 / 0 干净 / NULL 未标注）与 `label_source`
+（SZZ / MANUAL / DATASET）。
+
+## 服务控制台 Manager（:8123）
+
+本服务的本地进程由独立的 Manager（`code-defect-engine/manager/manager.py`）负责
+启动 / 停止 / 重启与健康探测，Manager 不属于本进程、也不经本服务鉴权。其健康判定优先
+访问本服务的 `GET /actuator/health`（回退 `/api/system/health`），返回 HTTP 200 + UP
+才标记 RUNNING；重启示例：`Invoke-RestMethod http://127.0.0.1:8123/restart/spring-boot -Method POST`，
+再轮询 `GET /operations/{id}` 查看异步进度。
 
 ## 容器化
 

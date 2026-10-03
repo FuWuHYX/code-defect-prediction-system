@@ -62,13 +62,13 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserVO create(UserSaveRequest request) {
         if (!StringUtils.hasText(request.getUsername())) {
-            throw new BusinessException("用户名不能为空");
+            throw new BusinessException(400, "用户名不能为空");
         }
         // 新增与修改密码共用同一份弱密码规则（长度 8~64 + 弱密码黑名单）
         PasswordPolicy.validate(request.getPassword(), "密码");
         if (StringUtils.hasText(request.getRole())
                 && !"ADMIN".equals(request.getRole()) && !"USER".equals(request.getRole())) {
-            throw new BusinessException("角色仅支持 ADMIN / USER");
+            throw new BusinessException(400, "角色仅支持 ADMIN / USER");
         }
         requireUsernameFree(request.getUsername(), null);
         requireEmailFree(request.getEmail(), null);
@@ -94,11 +94,11 @@ public class UserServiceImpl implements UserService {
         // username 创建后不可修改
         if (StringUtils.hasText(request.getUsername())
                 && !request.getUsername().trim().equals(user.getUsername())) {
-            throw new BusinessException("用户名创建后不可修改");
+            throw new BusinessException(400, "用户名创建后不可修改");
         }
         if (StringUtils.hasText(request.getRole())
                 && !"ADMIN".equals(request.getRole()) && !"USER".equals(request.getRole())) {
-            throw new BusinessException("角色仅支持 ADMIN / USER");
+            throw new BusinessException(400, "角色仅支持 ADMIN / USER");
         }
         requireEmailFree(request.getEmail(), id);
         requirePhoneFree(request.getPhone(), id);
@@ -108,7 +108,7 @@ public class UserServiceImpl implements UserService {
                 && (("USER".equals(request.getRole()))
                     || Integer.valueOf(0).equals(request.getStatus()));
         if (willLoseAdmin && countEnabledAdmins(id) == 0) {
-            throw new BusinessException("系统至少需要保留一个启用中的管理员");
+            throw new BusinessException(409, "系统至少需要保留一个启用中的管理员");
         }
 
         // 语义：字段未传（null）不修改；显式传空串表示清空
@@ -141,10 +141,10 @@ public class UserServiceImpl implements UserService {
     public void delete(Long id) {
         SysUser user = requireUser(id);
         if (id.equals(SecurityUtils.getCurrentUser().getUserId())) {
-            throw new BusinessException("不能删除当前登录账号");
+            throw new BusinessException(400, "不能删除当前登录账号");
         }
         if ("ADMIN".equals(user.getRole()) && countEnabledAdmins(id) == 0) {
-            throw new BusinessException("系统至少需要保留一个启用中的管理员");
+            throw new BusinessException(409, "系统至少需要保留一个启用中的管理员");
         }
         sysUserMapper.deleteById(id);
     }
@@ -153,7 +153,7 @@ public class UserServiceImpl implements UserService {
     public void deactivateMyself(Long userId) {
         SysUser user = requireUser(userId);
         if ("ADMIN".equals(user.getRole())) {
-            throw new BusinessException("系统管理员账号不可注销");
+            throw new BusinessException(400, "系统管理员账号不可注销");
         }
         // 逻辑删除：MyBatis-Plus @TableLogic 自动执行 UPDATE is_deleted=1
         sysUserMapper.deleteById(userId);
@@ -163,15 +163,15 @@ public class UserServiceImpl implements UserService {
     @Override
     public UserVO setStatus(Long id, Integer status) {
         if (status == null || (status != 0 && status != 1)) {
-            throw new BusinessException("status 仅支持 0（禁用）/ 1（启用）");
+            throw new BusinessException(400, "status 仅支持 0（禁用）/ 1（启用）");
         }
         SysUser user = requireUser(id);
         if (status == 0 && id.equals(SecurityUtils.getCurrentUser().getUserId())) {
-            throw new BusinessException("不能禁用当前登录账号");
+            throw new BusinessException(400, "不能禁用当前登录账号");
         }
         if (status == 0 && "ADMIN".equals(user.getRole())
                 && countEnabledAdmins(id) == 0) {
-            throw new BusinessException("系统至少需要保留一个启用中的管理员");
+            throw new BusinessException(409, "系统至少需要保留一个启用中的管理员");
         }
         SysUser update = new SysUser();
         update.setId(id);
@@ -235,7 +235,7 @@ public class UserServiceImpl implements UserService {
             oldOk = hash != null && hash.equals(request.getOldPassword());
         }
         if (!oldOk) {
-            throw new BusinessException("旧密码错误");
+            throw new BusinessException(400, "旧密码错误");
         }
         // 新密码与新增用户使用同一份弱密码规则
         PasswordPolicy.validate(request.getNewPassword(), "新密码");
@@ -269,7 +269,7 @@ public class UserServiceImpl implements UserService {
     private SysUser requireUser(Long id) {
         SysUser user = sysUserMapper.selectById(id);
         if (user == null) {
-            throw new BusinessException("用户不存在或已被删除");
+            throw new BusinessException(404, "用户不存在或已被删除");
         }
         return user;
     }
@@ -282,7 +282,7 @@ public class UserServiceImpl implements UserService {
         SysUser exists = sysUserMapper.selectOne(
                 new LambdaQueryWrapper<SysUser>().eq(SysUser::getUsername, username.trim()));
         if (exists != null && !exists.getId().equals(excludeId)) {
-            throw new BusinessException("用户名已存在");
+            throw new BusinessException(409, "用户名已存在");
         }
     }
 
@@ -293,12 +293,12 @@ public class UserServiceImpl implements UserService {
         }
         String normalized = email.trim();
         if (!AccountRules.isEmail(normalized)) {
-            throw new BusinessException("邮箱格式不正确");
+            throw new BusinessException(400, "邮箱格式不正确");
         }
         SysUser exists = sysUserMapper.selectOne(
                 new LambdaQueryWrapper<SysUser>().eq(SysUser::getEmail, normalized));
         if (exists != null && !exists.getId().equals(excludeId)) {
-            throw new BusinessException("邮箱已被其他用户使用");
+            throw new BusinessException(409, "邮箱已被其他用户使用");
         }
     }
 
@@ -309,12 +309,12 @@ public class UserServiceImpl implements UserService {
         }
         String normalized = phone.trim();
         if (!AccountRules.isPhone(normalized)) {
-            throw new BusinessException("手机号格式不正确（需为 1 开头的 11 位大陆手机号）");
+            throw new BusinessException(400, "手机号格式不正确（需为 1 开头的 11 位大陆手机号）");
         }
         SysUser exists = sysUserMapper.selectOne(
                 new LambdaQueryWrapper<SysUser>().eq(SysUser::getPhone, normalized));
         if (exists != null && !exists.getId().equals(excludeId)) {
-            throw new BusinessException("手机号已被其他用户使用");
+            throw new BusinessException(409, "手机号已被其他用户使用");
         }
     }
 

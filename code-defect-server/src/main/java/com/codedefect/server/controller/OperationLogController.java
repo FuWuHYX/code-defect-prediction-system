@@ -113,6 +113,12 @@ public class OperationLogController {
             return "";
         }
         String value = raw.replace("\r", " ").replace("\n", "\\n");
+        // CSV 公式注入中和：首字符（忽略前导空白/制表符）为 = + - @ 时前置单引号，
+        // 强制 Excel/WPS 按文本解析，防止单元格被当作公式执行（=cmd|... / +1+1 等）
+        String stripped = value.stripLeading();
+        if (!stripped.isEmpty() && "=+-@".indexOf(stripped.charAt(0)) >= 0) {
+            value = "'" + value;
+        }
         if (value.contains(",") || value.contains("\"")) {
             value = "\"" + value.replace("\"", "\"\"") + "\"";
         }

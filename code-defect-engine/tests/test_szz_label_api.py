@@ -11,6 +11,7 @@
 """
 
 import time
+from datetime import datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -82,8 +83,71 @@ class FakeCursor:
                 row["defect_label"] = 1
                 row["label_source"] = params[0]
                 self.db["updates"].append({"sql": text, "params": params})
+        elif "szz_review_decision" in text:
+            self._handle_decisions(text, params)
         else:
             self.rows = []
+
+    def _handle_decisions(self, text, params):
+        """模拟 szz_review_decision 表的内存实现（DDL/查询/upsert/裁剪）。"""
+        decisions = self.db.setdefault("decisions", {})
+        if text.startswith("CREATE TABLE"):
+            self.rows = []
+        elif text.startswith("INSERT INTO szz_review_decision"):
+            pid, cid, decision, note, commit_hash = params
+            decisions[(pid, cid)] = {
+                "project_id": pid,
+                "commit_id": cid,
+                "decision": decision,
+                "note": note,
+                "commit_hash": commit_hash,
+                "updated_at": datetime.now(),
+            }
+            self.rowcount = 1
+            self.rows = []
+        elif "FROM szz_review_decision WHERE project_id" in text:
+            pid = params[0]
+            self.rows = [
+                dict(r) for (p, _cid), r in decisions.items() if p == pid
+            ]
+        elif "szz_review_decision d" in text:
+            # _prune_decisions 的 COUNT（返回被保护的未写回 ACCEPT 数）
+            # 与 DELETE（实际裁剪）共用同一套规则
+            self._prune_decisions(text, params)
+        else:
+            self.rows = []
+
+    def _prune_decisions(self, text, params):
+        decisions = self.db.setdefault("decisions", {})
+        # params 形态：(project_id, *valid_ids, REVIEW_ACCEPT)；
+        # valid_ids 为空时为 (project_id, REVIEW_ACCEPT)
+        pid = params[0]
+        if len(params) >= 3:
+            valid_ids = set(params[1:-1])
+        else:
+            valid_ids = set()
+        commits = self.db["commits"]
+
+        def is_protected(row):
+            c = commits.get(row["commit_id"])
+            return (row["decision"] == "ACCEPT"
+                    and c is not None and c["defect_label"] is None)
+
+        kept = 0
+        to_delete = []
+        for (p, cid), row in list(decisions.items()):
+            if p != pid or cid in valid_ids:
+                continue
+            if is_protected(row):
+                kept += 1
+            else:
+                to_delete.append((p, cid))
+        if text.startswith("DELETE"):
+            for key in to_delete:
+                decisions.pop(key, None)
+            self.rows = []
+        else:
+            self.rows = [{"cnt": kept}]
 
     def fetchone(self):
         return self.rows[0] if self.rows else None
@@ -187,8 +251,13 @@ def isolated(tmp_path, monkeypatch):
         ],
         "updates": [],
         "committed": 0,
+        "decisions": {},
     }
     monkeypatch.setattr(mod, "connect_db", lambda: FakeConn(db))
+    # web_store 在模块顶部 `from ...data_source import connect_db` 建立了独立
+    # 绑定，只 patch API 模块会导致审核决策读写穿透到真实 MySQL（污染开发库且
+    # 用例顺序相关），必须一并替换 web_store 命名空间内的 connect_db。
+    monkeypatch.setattr(mod.web_store, "connect_db", lambda: FakeConn(db))
     return db
 
 

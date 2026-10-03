@@ -29,7 +29,9 @@ xgboost>=2.0.0
 torch>=2.2.0
 transformers>=4.40.0
 shap>=0.45.0
-tqdm>=4.66.0
+
+# ---- 配置解析（projects.yaml 数据采集配置） ----
+PyYAML>=6.0
 
 # ---- Git 处理 ----
 GitPython>=3.1.40

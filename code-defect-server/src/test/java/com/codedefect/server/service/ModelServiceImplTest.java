@@ -16,13 +16,18 @@ import com.codedefect.server.mapper.CommitInfoMapper;
 import com.codedefect.server.mapper.FeatureDataMapper;
 import com.codedefect.server.mapper.ModelInfoMapper;
 import com.codedefect.server.mapper.PredictionResultMapper;
+import com.codedefect.server.mapper.SysOperationLogMapper;
+import com.codedefect.server.security.LoginUser;
 import com.codedefect.server.service.impl.ModelServiceImpl;
 import com.codedefect.server.vo.ModelVO;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -49,6 +54,7 @@ class ModelServiceImplTest {
     private FeatureDataMapper featureDataMapper;
     private ModelInfoMapper modelInfoMapper;
     private PredictionResultMapper predictionResultMapper;
+    private SysOperationLogMapper sysOperationLogMapper;
     private EngineModelClient engineModelClient;
     private EngineFusionTrainClient engineFusionTrainClient;
     private LabelService labelService;
@@ -65,10 +71,19 @@ class ModelServiceImplTest {
 
     @BeforeEach
     void setUp() {
+        // 模型管理为 ADMIN 操作；toRichVO 会经 SecurityUtils.isAdmin() 做路径脱敏，
+        // 纯单测需显式建立登录上下文
+        LoginUser admin = new LoginUser(1L, "admin", LoginUser.ROLE_ADMIN);
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(
+                new UsernamePasswordAuthenticationToken(admin, null, List.of()));
+        SecurityContextHolder.setContext(context);
+
         commitInfoMapper = mock(CommitInfoMapper.class);
         featureDataMapper = mock(FeatureDataMapper.class);
         modelInfoMapper = mock(ModelInfoMapper.class);
         predictionResultMapper = mock(PredictionResultMapper.class);
+        sysOperationLogMapper = mock(SysOperationLogMapper.class);
         engineModelClient = mock(EngineModelClient.class);
         engineFusionTrainClient = mock(EngineFusionTrainClient.class);
         labelService = mock(LabelService.class);
@@ -77,6 +92,7 @@ class ModelServiceImplTest {
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         service = new ModelServiceImpl(
                 commitInfoMapper, featureDataMapper, modelInfoMapper, predictionResultMapper,
+                sysOperationLogMapper,
                 engineModelClient, labelService, fusionModelResolver,
                 new TransactionTemplate(txManager), engineFusionTrainClient,
                 mock(com.codedefect.server.service.OperationLogService.class),
@@ -85,6 +101,11 @@ class ModelServiceImplTest {
         // 默认无预测引用、文件存在；具体用例可覆盖
         when(predictionResultMapper.selectList(any())).thenReturn(List.of());
         when(fusionModelResolver.modelFileExists(any())).thenReturn(true);
+    }
+
+    @AfterEach
+    void clearSecurityContext() {
+        SecurityContextHolder.clearContext();
     }
 
     // ------------------------- 激活 -------------------------

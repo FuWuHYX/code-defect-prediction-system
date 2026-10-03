@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from app.core.logger import get_logger
+from app.feature.feature_utils import DEFAULT_FEATURE_VERSION
 from app.finetune.data_source import CommitSample, collect_dataset, connect_db
 from app.finetune.label_tools import audit_labels
 from app.retrain.retrain_config import (
@@ -94,14 +95,20 @@ def audit_fresh_labels(
 
 
 def fetch_feature_rows(conn) -> Dict[int, dict]:
-    """读取 feature_data 全表，按 commit_id 索引（15 维原始值）。"""
+    """读取 feature_data，按 commit_id 索引（15 维原始值）。
+
+    只取当前特征版本（DEFAULT_FEATURE_VERSION）的行，与在线推理（FusionPredictor）
+    及 Java 侧训练样本组装（ModelServiceImpl.buildSamples）保持同一特征口径；
+    同一 commit 存在多版本（v1/v2...）时绝不跨版本混用（原实现按全表覆盖，
+    胜出行不确定）。
+    """
     cols = ", ".join(f"f.{c}" for c in _FEATURE_COLUMNS)
     sql = (
         f"SELECT f.commit_id AS commit_id, {cols} "
-        "FROM feature_data f ORDER BY f.commit_id"
+        "FROM feature_data f WHERE f.feature_version = %s ORDER BY f.commit_id"
     )
     with conn.cursor() as cur:
-        cur.execute(sql)
+        cur.execute(sql, (DEFAULT_FEATURE_VERSION,))
         return {int(r["commit_id"]): r for r in cur.fetchall()}
 
 

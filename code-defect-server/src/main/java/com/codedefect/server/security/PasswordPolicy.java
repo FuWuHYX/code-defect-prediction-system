@@ -46,18 +46,18 @@ public final class PasswordPolicy {
      */
     public static void validate(String rawPassword, String fieldLabel) {
         if (!StringUtils.hasText(rawPassword)) {
-            throw new BusinessException(fieldLabel + "不能为空");
+            throw new BusinessException(400, fieldLabel + "不能为空");
         }
         if (rawPassword.length() < MIN_LENGTH || rawPassword.length() > MAX_LENGTH) {
-            throw new BusinessException(
+            throw new BusinessException(400,
                     fieldLabel + "长度需在 " + MIN_LENGTH + "~" + MAX_LENGTH + " 位之间");
         }
         if (categoryCount(rawPassword) < MIN_CATEGORY_TYPES) {
-            throw new BusinessException(
+            throw new BusinessException(400,
                     fieldLabel + "需至少包含字母、数字、特殊符号中的两类");
         }
         if (WEAK_PASSWORDS.contains(rawPassword.toLowerCase(Locale.ROOT))) {
-            throw new BusinessException(fieldLabel + "过于简单，请更换更复杂的密码");
+            throw new BusinessException(400, fieldLabel + "过于简单，请更换更复杂的密码");
         }
     }
 

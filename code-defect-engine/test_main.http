@@ -1,8 +1,69 @@
 # Code Defect Engine 接口调试
 
+### 导入导入 Kamei/DeepJIT 类公开 commit 级数据集（external_dataset_sample）
+cd code-defect-engine
+.\.venv\Scripts\python.exe -X utf8 scripts\import_external_dataset.py data\external\moj-sdp\moj_sdp_train.json --apply
+.\.venv\Scripts\python.exe -X utf8 scripts\import_external_dataset.py data\external\moj-sdp\moj_sdp_test.json --apply
+
 ### 服务信息
 GET http://127.0.0.1:8000/
 Accept: application/json
+
+### Final Fusion-LR / FUSION  ，框架 scikit-learn，训练样本 44 （终端运行）
+cd e:\software-projects\code-defect-prediction-system; .\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\run_final_fusion.py
+
+### 爬取，生成文件 （终端运行）
+# 1. 默认条件爬 50 个 Java 仓库 -> data\projects.crawled.java0.yaml
+# 删掉 algs4/shadow
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\crawl_github_projects.py --limit 50 --output code-defect-engine\data\projects.crawled.java.yaml
+
+# 2. Python，300 star 起，50 个 -> data\projects.crawled.python0.yaml
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\crawl_github_projects.py --language python --min-stars 300 --limit 50 --output code-defect-engine\data\projects.crawled.python.yaml
+
+# 3. Spring Boot 生态，200~3000 star -> data\projects.crawled.spring.yaml
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\crawl_github_projects.py --query "language:java topic:spring-boot stars:200..3000" --limit 50 --output code-defect-engine\data\projects.crawled.spring.yaml
+
+# 4. 追加合并进 data\projects.yaml（按名称去重，不覆盖已有项目）（可跳过）
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\crawl_github_projects.py --merge --limit 5
+
+# 代理端口
+git config --global http.proxy  http://127.0.0.1:9493（代理端口）
+git config --global https.proxy http://127.0.0.1:9493（代理端口）
+
+# 验证端口
+git config --global --get http.proxy
+git ls-remote https://github.com/mapstruct/mapstruct.git
+
+# 开启 git 长路径支持
+git config --global core.longpaths true
+git config --global --get core.longpaths   # 应输出 true
+
+# 5. 单项目试采（先验证网络与入库；以 Java 批次为例）
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\collect_projects.py --config code-defect-engine\data\projects.crawled.java.yaml --only mapstruct
+
+# 6. 试采成功后批量采集整个项目批次（已采的自动跳过，可断点续跑）
+# Java批次
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\collect_projects.py --config code-defect-engine\data\projects.crawled.java.yaml
+# Python 批次
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\collect_projects.py --config code-defect-engine\data\projects.crawled.python.yaml
+# Spring 批次
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\collect_projects.py --config code-defect-engine\data\projects.crawled.spring.yaml
+
+# 确认采集结果
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\audit_labels.py
+
+# 运行 SZZ（二选一）
+#方式 A：前端逐项目做（推荐，审核最方便）
+#浏览器 admin 登录 → 项目管理 → 点进某项目详情 → 中部「缺陷标注（SZZ）」卡片：
+#Tab① 运行 SZZ（Bug-fix 数量可先填 50 试水）→ 等分析完成 → Tab② 候选审核里接受/驳回 →「保存审核（试算）」→「确认写入缺陷标签」。
+方式 B：命令行批量跑候选
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\run_szz_batch.py --config code-defect-engine\data\projects.crawled.java.yaml --limit 50 --min-confidence MEDIUM
+
+# 正样本出来之后
+# 先 dry-run 看统计
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\import_szz_review.py "results/szz/*/review_enriched.csv" --dry-run
+# 确认无误后真正写入
+.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\import_szz_review.py "results/szz/*/review_enriched.csv" --apply
 
 ### 健康检查
 GET http://127.0.0.1:8000/api/engine/health

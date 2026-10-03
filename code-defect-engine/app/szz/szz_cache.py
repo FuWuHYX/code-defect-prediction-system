@@ -7,6 +7,7 @@
 
 import hashlib
 import json
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -65,7 +66,8 @@ class SzzCache:
     @staticmethod
     def _write_json(path: Path, data) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.stem}.tmp")
+        # 唯一临时名：并发写同一 key 时不共用 tmp，避免互相截断产生损坏文件
+        tmp = path.with_name(f".{path.stem}.{uuid.uuid4().hex}.tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(data, fh, ensure_ascii=False)
         tmp.replace(path)

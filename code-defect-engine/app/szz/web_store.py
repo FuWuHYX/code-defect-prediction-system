@@ -1,12 +1,13 @@
 """SZZ Web 化存储层：项目级产物目录、候选/证据读取、审核决策持久化、标签写回。
 
 与 CLI 三段式（run_szz.py → enrich_szz_review.py → import_szz_review.py）等价，
-区别仅在于产物按项目隔离（``results/szz/web/project_<id>/``）、审核状态以 JSON
-持久化、标签写回为参数化 SQL 直接操作：
+区别仅在于产物按项目隔离（``results/szz/web/project_<id>/``）、审核状态持久化到
+MySQL（``szz_review_decision`` 表，替代原引擎本地 JSON）、标签写回为参数化 SQL
+直接操作：
 
     persist_run()      对应第①段（pipeline.run_szz + exporter.export_all）
     load_candidates()  读取候选 + 逐行 blame 证据 + 已保存的审核决策
-    save_decisions()   对应第②段审核工作文件（Web 端不落 CSV，落 JSON）
+    save_decisions()   对应第②段审核工作文件（决策写入 szz_review_decision 表）
     apply_decisions()  对应第③段（ACCEPT → defect_label=1 / label_source='SZZ'）
 
 写库安全约束与 review_import.apply_import_plan 完全一致：
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from app.core.logger import get_logger
+from app.finetune.data_source import connect_db
 from app.szz.exporter import export_all
 from app.szz.pipeline import SzzResult
 from app.szz.szz_config import (
@@ -38,13 +40,32 @@ from app.szz.szz_config import (
 logger = get_logger(__name__)
 
 WEB_ROOT = RESULTS_DIR / "szz" / "web"
-DECISIONS_FILE = "review_decisions.json"
 LAST_RUN_FILE = "last_run.json"
 HISTORY_FILE = "run_history.json"
+
+# 审核决策表（替代原项目目录下的 review_decisions.json，避免引擎目录清理/迁移丢进度）
+DECISIONS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS szz_review_decision (
+    id           BIGINT PRIMARY KEY AUTO_INCREMENT,
+    project_id   BIGINT       NOT NULL,
+    commit_id    BIGINT       NOT NULL,
+    decision     VARCHAR(16)  NOT NULL COMMENT 'ACCEPT/REJECT',
+    note         VARCHAR(500) DEFAULT NULL,
+    commit_hash  VARCHAR(64)  DEFAULT NULL,
+    updated_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_szz_decision (project_id, commit_id),
+    INDEX idx_szz_decision_project (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  COMMENT='SZZ 审核决策'
+"""
 
 MAX_EVIDENCE_PER_CANDIDATE = 20
 # 前端可调证据展示条数的上限（防止一次拉取过大）
 EVIDENCE_LIMIT_CEILING = 200
+# 候选分页：默认页大小与单页上限（pageSize<=0 一律收敛为默认值，不再全量返回）
+DEFAULT_PAGE_SIZE = 20
+PAGE_SIZE_CEILING = 200
 # 运行历史最多保留条数
 RUN_HISTORY_LIMIT = 10
 # label_stats 全表 GROUP BY 的进程内 TTL（秒）；写回后主动失效
@@ -82,10 +103,6 @@ def artifact_paths(project_id: int) -> Dict[str, Path]:
     }
 
 
-def decisions_path(project_id: int) -> Path:
-    return project_dir(project_id) / DECISIONS_FILE
-
-
 def last_run_path(project_id: int) -> Path:
     return project_dir(project_id) / LAST_RUN_FILE
 
@@ -105,13 +122,8 @@ def persist_run(project_id: int, result: SzzResult, params: dict,
     export_all(result, **paths)
 
     # 历史决策（含驳回记忆）只保留仍在候选集合内的提交；新候选无决策
-    valid_ids = {str(c["inducing_commit_id"]) for c in result.candidates}
-    kept = {
-        cid: item
-        for cid, item in load_decisions(project_id).items()
-        if cid in valid_ids
-    }
-    _write_decisions(project_id, kept)
+    _prune_decisions(project_id,
+                     [int(c["inducing_commit_id"]) for c in result.candidates])
 
     meta = {
         "projectId": project_id,
@@ -204,31 +216,105 @@ def load_run_meta(project_id: int) -> Optional[dict]:
         return json.load(fh)
 
 
+def _ensure_decisions_table(cur) -> None:
+    """确保审核决策表存在（幂等 DDL，避免依赖手工迁移）。"""
+    cur.execute(DECISIONS_TABLE_SQL)
+
+
 def load_decisions(project_id: int) -> Dict[str, dict]:
-    p = decisions_path(project_id)
-    if not p.exists():
-        return {}
+    """从数据库读取项目审核决策（键为 commit_id 字符串，口径与旧 JSON 一致）。"""
+    conn = connect_db()
     try:
-        with open(p, "r", encoding="utf-8") as fh:
-            payload = json.load(fh)
-        return payload.get("decisions", {}) or {}
-    except (json.JSONDecodeError, OSError) as e:
-        logger.warning("szz decisions file unreadable: %s (%s)", p, e)
+        with conn.cursor() as cur:
+            _ensure_decisions_table(cur)
+            cur.execute(
+                "SELECT commit_id, decision, note, commit_hash, updated_at "
+                "FROM szz_review_decision WHERE project_id = %s",
+                (project_id,),
+            )
+            rows = cur.fetchall()
+        out: Dict[str, dict] = {}
+        for r in rows:
+            updated = r.get("updated_at")
+            out[str(r["commit_id"])] = {
+                "decision": r.get("decision") or "",
+                "note": r.get("note") or "",
+                "commitHash": r.get("commit_hash") or "",
+                "updatedAt": updated.strftime("%Y-%m-%d %H:%M:%S")
+                    if hasattr(updated, "strftime") else (str(updated) if updated else ""),
+            }
+        return out
+    except Exception as e:  # noqa: BLE001 - DB 不可达时降级为空，不阻断读取
+        logger.warning("szz decisions load failed project=%s (%s)", project_id, e)
         return {}
+    finally:
+        conn.close()
 
 
-def _write_decisions(project_id: int, decisions: Dict[str, dict]) -> None:
-    p = decisions_path(project_id)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"updatedAt": _now(), "decisions": decisions}, fh,
-                  ensure_ascii=False, indent=2)
-    tmp.replace(p)
+def _prune_decisions(project_id: int, valid_ids: List[int]) -> None:
+    """删除已不在候选集合内的历史决策，但保护「已 ACCEPT 尚未写回」的决策。
+
+    重跑 SZZ 时若改了 limit/minConfidence/since 等参数，新候选集合可能变小，
+    上一轮已 ACCEPT 但还没 apply 写库（defect_label 仍为 NULL）的提交不应被
+    静默删除，否则人工审核进度丢失。这类决策予以保留，待其重新进入候选集合后
+    仍可继续写回；其余失效决策照常清理。
+    """
+    conn = connect_db()
+    try:
+        with conn.cursor() as cur:
+            _ensure_decisions_table(cur)
+            # 先统计被保护的「未写回 ACCEPT」决策数量，便于审计与排查
+            if valid_ids:
+                placeholders = ",".join(["%s"] * len(valid_ids))
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM szz_review_decision d "
+                    "LEFT JOIN commit_info c ON c.id = d.commit_id "
+                    "WHERE d.project_id = %s AND d.commit_id NOT IN "
+                    f"({placeholders}) AND d.decision = %s "
+                    "AND c.id IS NOT NULL AND c.defect_label IS NULL",
+                    (project_id, *valid_ids, REVIEW_ACCEPT),
+                )
+                kept = (cur.fetchone() or {}).get("cnt", 0)
+                cur.execute(
+                    f"DELETE d FROM szz_review_decision d "
+                    f"LEFT JOIN commit_info c ON c.id = d.commit_id "
+                    f"WHERE d.project_id = %s "
+                    f"AND d.commit_id NOT IN ({placeholders}) "
+                    f"AND NOT (d.decision = %s AND c.id IS NOT NULL "
+                    f"AND c.defect_label IS NULL)",
+                    (project_id, *valid_ids, REVIEW_ACCEPT),
+                )
+            else:
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM szz_review_decision d "
+                    "LEFT JOIN commit_info c ON c.id = d.commit_id "
+                    "WHERE d.project_id = %s AND d.decision = %s "
+                    "AND c.id IS NOT NULL AND c.defect_label IS NULL",
+                    (project_id, REVIEW_ACCEPT),
+                )
+                kept = (cur.fetchone() or {}).get("cnt", 0)
+                cur.execute(
+                    "DELETE d FROM szz_review_decision d "
+                    "LEFT JOIN commit_info c ON c.id = d.commit_id "
+                    "WHERE d.project_id = %s "
+                    "AND NOT (d.decision = %s AND c.id IS NOT NULL "
+                    "AND c.defect_label IS NULL)",
+                    (project_id, REVIEW_ACCEPT),
+                )
+        conn.commit()
+        if kept:
+            logger.info(
+                "szz decisions pruned project=%s kept_unwritten_accept=%s",
+                project_id, kept,
+            )
+    except Exception as e:  # noqa: BLE001
+        logger.warning("szz decisions prune failed project=%s (%s)", project_id, e)
+    finally:
+        conn.close()
 
 
 def save_decisions(project_id: int, items: List[dict]) -> Dict[str, dict]:
-    """合并保存审核决策（不写库）。items: [{commitId, decision, note}]。
+    """合并保存审核决策到数据库。items: [{commitId, decision, note}]。
 
     仅接受当前候选集合内的提交，返回保存后的全量决策。
     """
@@ -236,22 +322,34 @@ def save_decisions(project_id: int, items: List[dict]) -> Dict[str, dict]:
         str(row.get("inducing_commit_id")): row
         for row in _read_csv(artifact_paths(project_id)["candidates_csv"])
     }
-    decisions = load_decisions(project_id)
-    for item in items:
-        cid = str(int(item["commitId"]))
-        if cid not in valid:
-            raise ValueError(f"{REASON_NOT_IN_CANDIDATES}: commitId={cid}")
-        decision = str(item.get("decision") or "").strip().upper()
-        if decision not in (REVIEW_ACCEPT, REVIEW_REJECT):
-            raise ValueError(f"INVALID_DECISION: {decision!r}")
-        decisions[cid] = {
-            "decision": decision,
-            "note": str(item.get("note") or "").strip()[:500],
-            "commitHash": valid[cid].get("inducing_commit_hash", ""),
-            "updatedAt": _now(),
-        }
-    _write_decisions(project_id, decisions)
-    return decisions
+    conn = connect_db()
+    try:
+        with conn.cursor() as cur:
+            _ensure_decisions_table(cur)
+            for item in items:
+                cid = str(int(item["commitId"]))
+                if cid not in valid:
+                    raise ValueError(f"{REASON_NOT_IN_CANDIDATES}: commitId={cid}")
+                decision = str(item.get("decision") or "").strip().upper()
+                if decision not in (REVIEW_ACCEPT, REVIEW_REJECT):
+                    raise ValueError(f"INVALID_DECISION: {decision!r}")
+                cur.execute(
+                    "INSERT INTO szz_review_decision "
+                    "(project_id, commit_id, decision, note, commit_hash) "
+                    "VALUES (%s, %s, %s, %s, %s) "
+                    "ON DUPLICATE KEY UPDATE decision = VALUES(decision), "
+                    "note = VALUES(note), commit_hash = VALUES(commit_hash)",
+                    (project_id, int(cid), decision,
+                     str(item.get("note") or "").strip()[:500],
+                     valid[cid].get("inducing_commit_hash", "")),
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return load_decisions(project_id)
 
 
 def load_candidates(
@@ -266,15 +364,19 @@ def load_candidates(
 ) -> Optional[dict]:
     """读取最近一次 SZZ 候选 + 证据 + 决策；从未运行返回 None。
 
-    page_size <= 0 表示不分页（全量返回）；evidence_limit 会被截断到
-    [1, EVIDENCE_LIMIT_CEILING]，避免逐行证据一次拉取过大。
+    page_size <= 0 收敛为默认页大小（DEFAULT_PAGE_SIZE），并统一截断到
+    [1, PAGE_SIZE_CEILING]，避免「0=不分页」导致大候选集一次全量返回；
+    evidence_limit 会被截断到 [1, EVIDENCE_LIMIT_CEILING]，避免逐行证据一次拉取过大。
     """
     meta = load_run_meta(project_id)
     if meta is None:
         return None
     evidence_limit = min(max(1, int(evidence_limit)), EVIDENCE_LIMIT_CEILING)
     page = max(1, int(page))
-    page_size = max(0, int(page_size))
+    page_size = int(page_size)
+    if page_size <= 0:
+        page_size = DEFAULT_PAGE_SIZE
+    page_size = min(page_size, PAGE_SIZE_CEILING)
 
     candidates = _read_csv(artifact_paths(project_id)["candidates_csv"])
     evidence_rows = _read_csv(artifact_paths(project_id)["evidence_csv"])
@@ -329,10 +431,8 @@ def load_candidates(
         })
 
     total = len(out)
-    paged = out
-    if page_size > 0:
-        start = (page - 1) * page_size
-        paged = out[start:start + page_size]
+    start = (page - 1) * page_size
+    paged = out[start:start + page_size]
 
     return {
         "projectId": project_id,
@@ -340,7 +440,7 @@ def load_candidates(
         "params": meta.get("params", {}),
         "taskId": meta.get("taskId"),
         "total": total,
-        "page": page if page_size > 0 else 1,
+        "page": page,
         "pageSize": page_size,
         "evidenceLimit": evidence_limit,
         "confidenceDistribution": meta.get("report", {}).get(

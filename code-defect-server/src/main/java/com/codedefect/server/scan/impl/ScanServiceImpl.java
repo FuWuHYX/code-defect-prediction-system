@@ -83,6 +83,13 @@ public class ScanServiceImpl implements ScanService {
     private static final int ERROR_MAX_LENGTH = 1000;
     private static final int PARAMS_MAX_LENGTH = 2000;
 
+    /**
+     * RUNNING 任务陈旧阈值（分钟）：扫描是重操作，阈值取保守值。
+     * 超过此时长仍处于 RUNNING 且无进展（如服务进程被 kill -9、宕机），
+     * 在下一次触发时自动判定为 FAILED 并回收，避免项目被永久锁死在 409。
+     */
+    private static final long STALE_RUNNING_MINUTES = 120L;
+
     private final ProjectMapper projectMapper;
     private final AnalysisTaskMapper analysisTaskMapper;
     private final CommitInfoMapper commitInfoMapper;
@@ -471,6 +478,7 @@ public class ScanServiceImpl implements ScanService {
      * @throws BusinessException 409 当项目已有扫描在执行
      */
     private void acquireProjectOrReject(Long projectId) {
+        reclaimStaleRunningTasks(projectId);
         if (hasRunningTask(projectId)) {
             throw new BusinessException(409, "该项目已有扫描任务在执行，请等待完成后再试");
         }
@@ -484,11 +492,38 @@ public class ScanServiceImpl implements ScanService {
      * 全量扫描内部使用的非阻塞获取：DB 有 RUNNING 或标志被占用均返回 false 跳过。
      */
     private boolean tryAcquireProject(Long projectId) {
+        reclaimStaleRunningTasks(projectId);
         if (hasRunningTask(projectId)) {
             return false;
         }
         AtomicBoolean flag = projectRunning.computeIfAbsent(projectId, key -> new AtomicBoolean());
         return flag.compareAndSet(false, true);
+    }
+
+    /**
+     * 陈旧 RUNNING 任务回收：服务进程被 kill -9 / 宕机后，内存原子标志随 JVM
+     * 消失，但 analysis_task 中的 RUNNING 行会永久残留，导致项目一直 409。
+     * 这里把 startTime 早于陈旧阈值的 RUNNING 任务判定为 FAILED（仅结束状态字段，
+     * 不动进度计数），使后续触发可以正常获取。正常执行中的任务不会超过该阈值。
+     */
+    private void reclaimStaleRunningTasks(Long projectId) {
+        LocalDateTime threshold = LocalDateTime.now().minusMinutes(STALE_RUNNING_MINUTES);
+        List<AnalysisTask> stale = analysisTaskMapper.selectList(new LambdaQueryWrapper<AnalysisTask>()
+                .eq(AnalysisTask::getProjectId, projectId)
+                .eq(AnalysisTask::getTaskType, TASK_TYPE)
+                .eq(AnalysisTask::getTaskStatus, TASK_RUNNING)
+                .lt(AnalysisTask::getStartTime, threshold));
+        for (AnalysisTask task : stale) {
+            AnalysisTask update = new AnalysisTask();
+            update.setId(task.getId());
+            update.setTaskStatus(TASK_FAILED);
+            update.setErrorMessage("任务超过 " + STALE_RUNNING_MINUTES
+                    + " 分钟仍处于执行中，判定为服务异常中断（如进程被强制结束），已自动回收");
+            update.setEndTime(LocalDateTime.now());
+            analysisTaskMapper.updateById(update);
+            log.warn("回收陈旧扫描任务 taskId={} projectId={} startTime={}",
+                    task.getId(), projectId, task.getStartTime());
+        }
     }
 
     private boolean hasRunningTask(Long projectId) {

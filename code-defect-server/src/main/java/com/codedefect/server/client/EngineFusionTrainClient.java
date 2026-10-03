@@ -52,14 +52,19 @@ public class EngineFusionTrainClient {
                     .retrieve()
                     .body(StartResponse.class);
 
-            if (response == null || response.data() == null) {
+            if (response == null) {
                 throw new EngineFusionException("引擎训练响应为空");
             }
+            // 必须先判定业务 code：预检失败时引擎返回 code=400/409 + message 且 data=null，
+            // 若先判 data 会吞掉真实失败原因（历史缺陷：界面只见“引擎训练响应为空”）。
             if (!Integer.valueOf(200).equals(response.code())) {
                 throw new EngineFusionException(
                         response.message() != null && !response.message().isBlank()
                                 ? response.message()
                                 : "Final Fusion 训练启动失败（引擎未返回原因）");
+            }
+            if (response.data() == null) {
+                throw new EngineFusionException("引擎训练响应为空");
             }
             String taskId = response.data().taskId();
             if (taskId == null || taskId.isBlank()) {

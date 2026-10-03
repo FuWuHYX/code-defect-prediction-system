@@ -20,6 +20,7 @@ import com.codedefect.server.vo.CodeFeatureVO;
 import com.codedefect.server.vo.FeatureVO;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -133,6 +134,14 @@ public class FeatureServiceImpl implements FeatureService {
 
     /**
      * 存在则更新、不存在则新增（同事务）。返回 feature_data 主键。
+     *
+     * 并发安全：手动提取与代码扫描可能对同一 (commitId, version) 并发执行，
+     * 两者 selectOne 都可能查不到记录后同时 insert，后者撞唯一索引
+     * uk_feature_commit_version 抛 DuplicateKeyException。此处捕获后重查已被
+     * 并发事务写入的行并转为 update（get-or-create 收敛），避免把唯一键
+     * 冲突以 500 暴露给前端。本方法运行在编程式事务回调内，异常被
+     * 捕获后不传播，事务不会被标记回滚；MySQL/InnoDB 语句级冲突不影响
+     * 后续语句在同一事务内继续执行。
      */
     private Long upsertFeatureData(Long commitId, String version, EngineFeatureResult result) {
         EngineCodeFeatures code = result.codeFeatures() == null
@@ -141,21 +150,38 @@ public class FeatureServiceImpl implements FeatureService {
                 ? new EngineBehaviorFeatures(0, 0, 0, 0d, 0, 0d, 0, 0d, 0d, 0d)
                 : result.behaviorFeatures();
 
-        FeatureData existing = featureDataMapper.selectOne(new LambdaQueryWrapper<FeatureData>()
-                .eq(FeatureData::getCommitId, commitId)
-                .eq(FeatureData::getFeatureVersion, version));
+        FeatureData existing = findFeatureData(commitId, version);
+        if (existing != null) {
+            applyValues(existing, code, b);
+            featureDataMapper.updateById(existing);
+            return existing.getId();
+        }
 
-        if (existing == null) {
-            FeatureData data = new FeatureData();
-            data.setCommitId(commitId);
-            data.setFeatureVersion(version);
-            applyValues(data, code, b);
+        FeatureData data = new FeatureData();
+        data.setCommitId(commitId);
+        data.setFeatureVersion(version);
+        applyValues(data, code, b);
+        try {
             featureDataMapper.insert(data);
             return data.getId();
+        } catch (DuplicateKeyException e) {
+            // 并发：另一请求/扫描已插入同 (commitId, version)，重查后更新收敛
+            log.warn("特征数据并发插入冲突，转为更新 commitId={} version={}", commitId, version);
+            FeatureData concurrent = findFeatureData(commitId, version);
+            if (concurrent == null) {
+                // 极端情况：冲突后仍查不到（如被逻辑删除），抛出由上层统一处理
+                throw e;
+            }
+            applyValues(concurrent, code, b);
+            featureDataMapper.updateById(concurrent);
+            return concurrent.getId();
         }
-        applyValues(existing, code, b);
-        featureDataMapper.updateById(existing);
-        return existing.getId();
+    }
+
+    private FeatureData findFeatureData(Long commitId, String version) {
+        return featureDataMapper.selectOne(new LambdaQueryWrapper<FeatureData>()
+                .eq(FeatureData::getCommitId, commitId)
+                .eq(FeatureData::getFeatureVersion, version));
     }
 
     private void applyValues(FeatureData data, EngineCodeFeatures code, EngineBehaviorFeatures b) {

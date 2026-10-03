@@ -98,7 +98,7 @@ public class ProjectServiceImpl implements ProjectService {
         Long count = projectMapper.selectCount(new LambdaQueryWrapper<Project>()
                 .eq(Project::getProjectKey, dto.getProjectKey()));
         if (count != null && count > 0) {
-            throw new BusinessException("项目标识已存在：" + dto.getProjectKey());
+            throw new BusinessException(409, "项目标识已存在：" + dto.getProjectKey());
         }
 
         Project project = new Project();
@@ -129,7 +129,7 @@ public class ProjectServiceImpl implements ProjectService {
                     .eq(Project::getProjectKey, dto.getProjectKey())
                     .ne(Project::getId, id));
             if (count != null && count > 0) {
-                throw new BusinessException("项目标识已存在：" + dto.getProjectKey());
+                throw new BusinessException(409, "项目标识已存在：" + dto.getProjectKey());
             }
         }
 

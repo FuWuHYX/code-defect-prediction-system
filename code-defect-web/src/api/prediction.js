@@ -14,7 +14,7 @@ import request from '@/utils/request'
 export function predictCommit(commitId, topN = 10) {
   return request.post(`/predictions/${commitId}`, {}, {
     params: { topN },
-    timeout: 5 * 60 * 1000
+    timeout: 20 * 60 * 1000
   })
 }
 
@@ -49,6 +49,6 @@ export function getPredictionShap(commitId, topN = 10) {
 export function generateExplanation(commitId, topN = 10) {
   return request.post(`/predictions/${commitId}/explanation`, {}, {
     params: { topN },
-    timeout: 5 * 60 * 1000
+    timeout: 20 * 60 * 1000
   })
 }

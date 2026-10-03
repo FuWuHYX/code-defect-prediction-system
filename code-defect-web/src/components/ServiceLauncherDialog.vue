@@ -15,6 +15,11 @@
           <p class="slc-header__subtitle">管理系统核心服务的启动与运行状态，确保系统正常运行。</p>
         </div>
         <div class="slc-header__extra">
+          <span class="slc-source" :class="detectSource === 'direct' ? 'is-direct' : 'is-manager'"
+            :title="detectSource === 'direct' ? 'Manager 不可用，当前为浏览器直连端口探测（无 PID / 健康细节），操作仍需 Manager' : '状态由 8123 Manager 健康检测提供'">
+            <i class="slc-source__dot" />
+            {{ detectSource === 'direct' ? '直连兜底 · 仅端口' : 'Manager 检测' }}
+          </span>
           <span class="slc-header__clock">
             <el-icon :size="13">
               <Clock />
@@ -61,17 +66,32 @@
                 <span class="svc-metric__value">{{ svc.port }}</span>
               </div>
               <div class="svc-metric">
+                <span class="svc-metric__label">进程 PID</span>
+                <span class="svc-metric__value">{{ pidText(svc.key) }}</span>
+              </div>
+              <div class="svc-metric">
                 <span class="svc-metric__label">运行时长</span>
                 <span class="svc-metric__value">{{ uptimeText(svc.key) }}</span>
               </div>
+              <div class="svc-metric">
+                <span class="svc-metric__label">健康状态</span>
+                <span class="svc-metric__value" :class="healthClass(svc.key)">{{ healthText(svc.key) }}</span>
+              </div>
             </div>
+            <!-- 托管来源 / 最近错误（操作失败、健康检查失败、停止超时等明确提示） -->
+            <p v-if="detailText(svc.key)" class="svc-card__detail" :class="{ 'is-error': states[svc.key].lastError }">
+              <el-icon v-if="states[svc.key].lastError" :size="12">
+                <WarningFilled />
+              </el-icon>
+              {{ detailText(svc.key) }}
+            </p>
             <div class="svc-card__actions">
               <el-button type="primary" class="svc-btn" :class="`svc-btn--${svc.tone}`" :loading="isBusy(svc.key)"
                 @click="operate(svc.key)">
                 <el-icon v-if="!isBusy(svc.key)" :size="13">
                   <RefreshRight />
                 </el-icon>
-                重新启动
+                {{ stateOf(svc.key) === 'RUNNING' ? '重新启动' : '启动服务' }}
               </el-button>
               <el-button class="svc-btn svc-btn--ghost" :disabled="isBusy(svc.key)" @click="detectAll(true)">
                 <el-icon :size="13">
@@ -79,7 +99,8 @@
                 </el-icon>
                 检测状态
               </el-button>
-              <el-button class="svc-btn svc-btn--danger" :disabled="stateOf(svc.key) !== 'running' || isBusy(svc.key)"
+              <el-button class="svc-btn svc-btn--danger"
+                :disabled="!(stateOf(svc.key) === 'RUNNING' || stateOf(svc.key) === 'UNKNOWN') || isBusy(svc.key)"
                 @click="stop(svc.key)">
                 <el-icon :size="13">
                   <SwitchButton />
@@ -99,10 +120,11 @@
           </span>
           <div class="slc-startall__text">
             <span class="slc-startall__title">一键重启全部服务</span>
-            <span class="slc-startall__desc">同时重启 Spring Boot 和 FastAPI 服务（按顺序执行）</span>
+            <span class="slc-startall__desc">Manager 串行执行：Spring Boot → FastAPI（停止→确认→启动→健康检查）</span>
           </div>
-          <el-button type="primary" class="slc-startall__btn" :loading="startingAll" @click="startAll">
-            <el-icon v-if="!startingAll" :size="13">
+          <el-button type="primary" class="slc-startall__btn" :loading="opInFlight" :disabled="detecting"
+            @click="startAll">
+            <el-icon v-if="!opInFlight" :size="13">
               <Tools />
             </el-icon>
             重启全部服务
@@ -160,7 +182,9 @@
             <i class="slc-side__dot" :class="dotClass(svc.key)" />
             <div class="slc-side__item-text">
               <span class="slc-side__item-name">{{ svc.name }}</span>
-              <span class="slc-side__item-port">{{ svc.port }}</span>
+              <span class="slc-side__item-port">{{ svc.port }}<template v-if="states[svc.key].pid"> · PID
+                  {{ states[svc.key].pid }}</template>
+              </span>
             </div>
             <span class="svc-badge svc-badge--sm" :class="badgeClass(svc.key)">{{ badgeText(svc.key) }}</span>
           </li>
@@ -173,9 +197,9 @@
             温馨提示
           </span>
           <ul>
-            <li>请确保服务器网络畅通</li>
-            <li>如需重启服务，请先停止相关业务</li>
-            <li>端口占用或启动失败可查看日志排查</li>
+            <li>状态以 Manager 健康检测为准（端口可达 ≠ 服务就绪）</li>
+            <li>停止为优雅停止，超时后才强制结束进程树</li>
+            <li>端口占用或健康检查失败可查看日志定位原因</li>
           </ul>
         </div>
       </div>
@@ -198,9 +222,10 @@ import {
   Refresh,
   RefreshRight,
   Search,
-  SwitchButton
+  SwitchButton,
+  WarningFilled
 } from '@element-plus/icons-vue'
-import { startOneService, stopOneService } from '@/api/manager'
+import { getOperation, restartServices, startServices, stopServices } from '@/api/manager'
 import { probeServices } from '@/utils/serviceProbe'
 import springBootIcon from '@/assets/spring-boot.svg'
 import { ElMessageBox } from 'element-plus'
@@ -233,51 +258,59 @@ const serviceCards = [
   }
 ]
 
-/* ---------------- 状态机 ----------------
- * checking → running / stopped / unknown
- * starting / restarting / stopping（操作中）→ running / stopped / failed
- */
-const STATUS = {
-  CHECKING: 'checking',
-  RUNNING: 'running',
-  STOPPED: 'stopped',
-  STARTING: 'starting',
-  RESTARTING: 'restarting',
-  STOPPING: 'stopping',
-  FAILED: 'failed',
-  UNKNOWN: 'unknown' // Manager 不可达 / 检测请求失败：状态未知（并非"启动失败"）
+/* ---------------- 七态状态机（与 Manager 完全一致）+ 本地检测态 ---------------- */
+const STOPPED = 'STOPPED'
+const STARTING = 'STARTING'
+const HEALTH_CHECKING = 'HEALTH_CHECKING'
+const RUNNING = 'RUNNING'
+const STOPPING = 'STOPPING'
+const FAILED = 'FAILED'
+const UNKNOWN = 'UNKNOWN'
+const LOCAL_CHECKING = 'checking'
+const BUSY_STATES = [STARTING, HEALTH_CHECKING, STOPPING, LOCAL_CHECKING]
+
+function freshState() {
+  return {
+    status: LOCAL_CHECKING,
+    pid: null,
+    startedAt: null, // epoch 毫秒
+    managed: null, // true=Manager 托管 / false=外部进程 / null=未知
+    health: null, // UP / DOWN / UNCHECKED / null
+    healthUrl: null,
+    lastError: null,
+    degraded: false // true=直连兜底的端口级粗略态
+  }
 }
 
 const states = ref({
-  'spring-boot': { status: STATUS.CHECKING, startedAt: null },
-  'fast-api': { status: STATUS.CHECKING, startedAt: null }
+  'spring-boot': freshState(),
+  'fast-api': freshState()
 })
 
+/** 本页面发起、尚在执行中的操作涉及的服务（直连粗略态不得覆盖这些服务） */
+const localOpKeys = new Set()
+const opInFlight = ref(false)
 const detecting = ref(false)
-const startingAll = ref(false)
+const detectSource = ref(null) // 'manager' | 'direct'
 
 function stateOf(key) {
   return states.value[key].status
 }
 
 function isBusy(key) {
-  // CHECKING 也算忙：检测期间禁用所有操作按钮，防止在途检测结果回写时
-  // 覆盖 STARTING/STOPPING 状态（竞态）
-  return [STATUS.STARTING, STATUS.RESTARTING, STATUS.STOPPING, STATUS.CHECKING].includes(stateOf(key))
+  // 检测/启动/健康检查/停止期间禁用全部操作按钮，杜绝在途结果互相覆盖与重复点击
+  return BUSY_STATES.includes(stateOf(key))
 }
 
-const BUSY_TEXT = {
-  [STATUS.STARTING]: '启动中…',
-  [STATUS.RESTARTING]: '重启中…',
-  [STATUS.STOPPING]: '停止中…'
-}
 const BADGE_TEXT = {
-  [STATUS.CHECKING]: '检测中',
-  [STATUS.RUNNING]: '运行中',
-  [STATUS.STOPPED]: '未启动',
-  [STATUS.FAILED]: '启动失败',
-  [STATUS.UNKNOWN]: '检测失败',
-  ...BUSY_TEXT
+  [LOCAL_CHECKING]: '检测中',
+  [STOPPED]: '未启动',
+  [STARTING]: '启动中…',
+  [HEALTH_CHECKING]: '健康检查中…',
+  [RUNNING]: '运行中',
+  [STOPPING]: '停止中…',
+  [FAILED]: '失败',
+  [UNKNOWN]: '状态未知'
 }
 
 function badgeText(key) {
@@ -287,19 +320,50 @@ function badgeText(key) {
 function badgeClass(key) {
   const s = stateOf(key)
   return {
-    'is-running': s === STATUS.RUNNING,
-    'is-stopped': s === STATUS.STOPPED,
-    'is-failed': s === STATUS.FAILED || s === STATUS.UNKNOWN,
-    'is-busy': s === STATUS.STARTING || s === STATUS.RESTARTING || s === STATUS.STOPPING || s === STATUS.CHECKING
+    'is-running': s === RUNNING,
+    'is-stopped': s === STOPPED,
+    'is-failed': s === FAILED || s === UNKNOWN,
+    'is-busy': BUSY_STATES.includes(s)
   }
 }
 
 function dotClass(key) {
   const s = stateOf(key)
-  if (s === STATUS.RUNNING) return 'is-ok'
-  if (s === STATUS.FAILED || s === STATUS.UNKNOWN) return 'is-fail'
-  if (s === STATUS.STARTING || s === STATUS.RESTARTING || s === STATUS.STOPPING || s === STATUS.CHECKING) return 'is-busy'
+  if (s === RUNNING) return 'is-ok'
+  if (s === FAILED || s === UNKNOWN) return 'is-fail'
+  if (BUSY_STATES.includes(s)) return 'is-busy'
   return 'is-idle'
+}
+
+/* ---------------- 指标展示 ---------------- */
+function pidText(key) {
+  return states.value[key].pid ?? '--'
+}
+
+function healthText(key) {
+  const st = states.value[key]
+  if (st.status === HEALTH_CHECKING) return '检查中…'
+  if (st.health === 'UP') return '正常'
+  if (st.health === 'DOWN') return '异常'
+  if (st.degraded && st.status === RUNNING) return '端口可达'
+  return '--'
+}
+
+function healthClass(key) {
+  const st = states.value[key]
+  if (st.health === 'UP') return 'is-ok-text'
+  if (st.health === 'DOWN') return 'is-fail-text'
+  return ''
+}
+
+/** 卡片指标下方的来源/错误行 */
+function detailText(key) {
+  const st = states.value[key]
+  if (st.lastError) return st.lastError
+  if (st.status === RUNNING && st.managed === true) return 'Manager 托管进程'
+  if (st.status === RUNNING && st.managed === false) return '外部启动进程（停止前会校验身份，不会误杀）'
+  if (st.degraded) return '直连探测：仅确认端口可连接，无健康结论'
+  return ''
 }
 
 /* ---------------- 时钟 ---------------- */
@@ -312,11 +376,11 @@ function tick() {
   nowText.value = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
-/** 运行时长：托管启动的进程按 startedAt 计时，外部启动显示 -- */
+/** 运行时长：Manager 按监听进程 create_time 计时（托管/外部进程均可） */
 function uptimeText(key) {
   const st = states.value[key]
-  if (st.status !== STATUS.RUNNING || !st.startedAt) return '--'
-  const seconds = Math.max(0, Math.floor((Date.now() - new Date(st.startedAt).getTime()) / 1000))
+  if (st.status !== RUNNING || !st.startedAt) return '--'
+  const seconds = Math.max(0, Math.floor((Date.now() - st.startedAt) / 1000))
   const d = Math.floor(seconds / 86400)
   const h = Math.floor((seconds % 86400) / 3600)
   const m = Math.floor((seconds % 3600) / 60)
@@ -335,30 +399,27 @@ function shortTime() {
   return new Date().toTimeString().slice(0, 8)
 }
 
-function addLog(type, text) {
-  logs.value.push({ time: shortTime(), type, text })
+function addLog(type, text, time) {
+  logs.value.push({ time: time || shortTime(), type, text })
   if (logs.value.length > 400) {
     logs.value.splice(0, logs.value.length - 400)
   }
-  // 等渲染完成后滚动到底部
   requestAnimationFrame(() => {
     logsEl.value?.scrollTo({ top: logsEl.value.scrollHeight })
   })
 }
 
-/** 网络异常归类：Manager 客户端已转译为友好提示，这里仅做兜底 */
-function netErrMsg(e) {
-  return e?.message || '请求异常（超时或网络错误），请稍后重试'
-}
-
+/** Manager 日志行自带 "HH:MM:SS " 时间戳：解析复用，并保留其真实时序 */
 function appendLogs(lines) {
   for (const raw of lines || []) {
-    const text = String(raw).replace(/^\d{2}:\d{2}:\d{2}\s+/, '')
+    const m = String(raw).match(/^(\d{2}:\d{2}:\d{2})\s+(.*)$/)
+    const time = m ? m[1] : ''
+    const text = m ? m[2] : String(raw)
     let type = 'info'
-    if (/失败|错误|error|超时|异常|占用|未完成|未释放/i.test(text)) type = 'error'
-    else if (/成功|已运行|已在运行|已释放|完成/i.test(text)) type = 'success'
-    else if (/正在|开始|准备|请稍候|转出|提示/i.test(text)) type = 'step'
-    addLog(type, text)
+    if (/失败|错误|error|超时|异常|占用|未完成|未释放|拒绝|不健康|不存在/i.test(text)) type = 'error'
+    else if (/成功|已运行|已在运行|已释放|已停止|完成|UP|跳过/i.test(text)) type = 'success'
+    else if (/正在|开始|准备|请稍候|等待|检查|优雅|强制|→|提示/i.test(text)) type = 'step'
+    addLog(type, text, time)
   }
 }
 
@@ -366,96 +427,158 @@ function clearLogs() {
   logs.value = []
 }
 
-/* ---------------- 检测 / 启动 / 重启 ---------------- */
+/* ---------------- 状态检测：Manager 为主，直连仅兜底，不互相覆盖 ---------------- */
 
-function applyRuntime(key, runtime) {
-  // Manager 返回的 startedAt 为 epoch 秒（psutil create_time），转为毫秒便于计时
-  const startedMs = runtime?.running && typeof runtime?.startedAt === 'number'
-    ? runtime.startedAt * 1000
-    : null
-  states.value[key] = {
-    status: runtime?.running ? STATUS.RUNNING : STATUS.STOPPED,
-    startedAt: startedMs
-  }
+function applyRuntime(key, rt, source) {
+  // 本页面操作在途时：直连的粗略态（无健康/PID 细节）禁止覆盖操作态；
+  // Manager 返回在途 operationId 时也保持本页乐观态，避免抖动。
+  if (localOpKeys.has(key) && (source === 'direct' || rt.operationId)) return
+  const cur = states.value[key]
+  cur.status = rt.status
+  cur.pid = rt.pid ?? null
+  cur.startedAt = rt.startedAt ? rt.startedAt * 1000 : null
+  cur.managed = rt.managed ?? null
+  cur.health = rt.health ?? null
+  cur.healthUrl = rt.healthUrl ?? null
+  cur.lastError = rt.lastError ?? null
+  cur.degraded = !!rt.degraded
 }
 
-async function detectAll(withLog = false) {
+async function detectAll(withLog = false, auto = false) {
   if (detecting.value) return
+  if (auto && (opInFlight.value || localOpKeys.size > 0)) return // 操作轮询期间不插检
+  if (!auto && (opInFlight.value || localOpKeys.size > 0)) return // 操作中手动刷新也锁定
   detecting.value = true
-  if (withLog) addLog('step', '开始检测服务状态 ...')
-  states.value['spring-boot'].status = STATUS.CHECKING
-  states.value['fast-api'].status = STATUS.CHECKING
+  if (withLog) {
+    addLog('step', '开始检测服务状态 ...')
+    states.value['spring-boot'].status = LOCAL_CHECKING
+    states.value['fast-api'].status = LOCAL_CHECKING
+  }
   try {
-    // 前端自检测：Manager 在线取完整信息（PID/startedAt），离线时直连探测端口
     const result = await probeServices()
-    const sb = result.data['spring-boot']
-    const fa = result.data['fast-api']
-    applyRuntime('spring-boot', sb)
-    applyRuntime('fast-api', fa)
+    detectSource.value = result.source
+    applyRuntime('spring-boot', result.data['spring-boot'], result.source)
+    applyRuntime('fast-api', result.data['fast-api'], result.source)
     if (withLog) {
-      const sourceText = result.source === 'manager' ? 'Manager 检测' : '前端直连检测'
+      const sourceText = result.source === 'manager' ? 'Manager 健康检测' : '浏览器直连端口探测（Manager 不可用）'
       addLog('info', `检测来源：${sourceText}`)
-      addLog(sb?.running ? 'success' : 'info', `Spring Boot (8080) ${sb?.running ? '端口正常，服务已运行' : '未运行'}`)
-      addLog(fa?.running ? 'success' : 'info', `FastAPI (8000) ${fa?.running ? '端口正常，服务已运行' : '未运行'}`)
+      for (const key of ['spring-boot', 'fast-api']) {
+        const rt = result.data[key]
+        const name = key === 'spring-boot' ? 'Spring Boot (8080)' : 'FastAPI (8000)'
+        if (rt.status === RUNNING) {
+          addLog('success', `${name} 运行中${rt.health === 'UP' ? '，健康检查 UP' : result.source === 'direct' ? '（仅端口可达）' : ''}${rt.pid ? `，PID ${rt.pid}` : ''}`)
+        } else if (rt.status === STOPPED) {
+          addLog('info', `${name} 未运行`)
+        } else if (rt.status === UNKNOWN) {
+          addLog('error', `${name} 端口在监听但健康检查未通过${rt.lastError ? `：${rt.lastError}` : ''}`)
+        } else {
+          addLog('info', `${name} 状态：${badgeText(key)}`)
+        }
+      }
     }
   } catch (e) {
-    // 两路检测均异常（理论上直连探测不会抛错，这里仅兜底）
-    states.value['spring-boot'].status = STATUS.UNKNOWN
-    states.value['fast-api'].status = STATUS.UNKNOWN
     if (withLog) addLog('error', e?.message || '状态检测失败')
   } finally {
     detecting.value = false
   }
 }
 
-/** 重启单个服务：running → 先停后启；stopped → 直接拉起（停止状态的重启等价于启动） */
-async function operate(key) {
-  if (isBusy(key)) return
-  const wasRunning = stateOf(key) === STATUS.RUNNING
-  const name = serviceCards.find((s) => s.key === key).name
-  states.value[key].status = STATUS.RESTARTING
-  addLog('step', `正在重启 ${name} ...`)
-  try {
-    if (wasRunning) {
-      const stopRes = await stopOneService(key)
-      appendLogs(stopRes?.data?.logs)
-      if (stopRes?.code !== 200 || !stopRes?.data?.success) {
-        states.value[key].status = STATUS.FAILED
-        addLog('error', stopRes?.data?.message || stopRes?.message || `${name} 停止失败，已取消重启`)
-        return
+/* ---------------- 异步操作：提交 -> 轮询 operationId -> 完成后复检 ---------------- */
+
+/**
+ * 轮询一个异步操作，增量渲染 Manager 日志。
+ * @returns {Promise<boolean>} 操作是否成功
+ */
+function pollOperation(opId, onUpdate) {
+  return new Promise((resolve) => {
+    const intervalMs = 1000
+    const maxAttempts = 240 // 4 分钟兜底（Manager 侧启动超时 180s）
+    let attempts = 0
+    let stopped = false
+    const timer = setInterval(async () => {
+      attempts += 1
+      if (stopped) return
+      try {
+        const res = await getOperation(opId)
+        const d = res?.data
+        if (!d) throw new Error('操作进度响应格式异常')
+        onUpdate?.(d)
+        if (d.status === 'success' || d.status === 'failed') {
+          stopped = true
+          clearInterval(timer)
+          if (d.message) addLog(d.success ? 'success' : 'error', d.message)
+          resolve(!!d.success)
+        } else if (attempts >= maxAttempts) {
+          stopped = true
+          clearInterval(timer)
+          addLog('error', '操作超时（超过 4 分钟未完成），请查看 Manager 日志')
+          resolve(false)
+        }
+      } catch (e) {
+        // 单次轮询失败先容忍（Manager 可能正忙），连续失败由最大次数兜底
+        if (attempts >= 5) {
+          stopped = true
+          clearInterval(timer)
+          addLog('error', e?.message || '无法获取操作进度，Manager 可能已停止')
+          resolve(false)
+        }
       }
-    }
-    const res = await startOneService(key)
-    const outcome = res.data || {}
-    appendLogs(outcome.logs)
-    if (res.code === 200 && outcome.success) {
-      addLog('success', outcome.message || `${name} 操作完成`)
-    } else {
-      states.value[key].status = STATUS.FAILED
-      addLog('error', outcome.message || res.message || `${name} 操作失败`)
-      return
-    }
-  } catch (e) {
-    states.value[key].status = STATUS.FAILED
-    const msg = netErrMsg(e)
-    addLog('error', `${name} ${msg}`)
-    if (msg.includes('未运行')) {
-      addLog('warn', '恢复方法：在项目根目录执行 start-all.ps1，或运行 python code-defect-engine/manager/manager.py 启动 Manager 后重试')
-    }
-    return
-  }
-  // 操作完成后复核真实状态
-  await detectAll(false)
+    }, intervalMs)
+  })
 }
 
-/** 停止单个服务：由 Manager 杀进程树，两个服务均可正常停止并随时重新拉起 */
+/**
+ * 通用操作执行器。
+ * @param {() => Promise} submitFn 调 Manager 提交接口
+ * @param {string[]} keys 涉及服务
+ * @param {string} optimistic 本地乐观态（STARTING / STOPPING）
+ */
+async function runOperation(submitFn, keys, optimistic, stepText) {
+  if (keys.some((k) => isBusy(k))) return
+  addLog('step', stepText)
+  for (const k of keys) states.value[k].status = optimistic
+  let opId = null
+  try {
+    const res = await submitFn()
+    opId = res?.data?.operationId
+    if (!opId) throw new Error(res?.message || 'Manager 未返回操作编号')
+    if (res?.data?.deduplicated) addLog('info', '该服务已有相同操作在执行，已自动复用，不会重复启动')
+  } catch (e) {
+    addLog('error', e?.message || '提交操作失败')
+    await detectAll(false)
+    return
+  }
+  keys.forEach((k) => localOpKeys.add(k))
+  opInFlight.value = true
+  let lastLen = 0
+  try {
+    await pollOperation(opId, (d) => {
+      const lines = d.logs || []
+      appendLogs(lines.slice(lastLen))
+      lastLen = lines.length
+    })
+  } finally {
+    keys.forEach((k) => localOpKeys.delete(k))
+    opInFlight.value = localOpKeys.size > 0
+  }
+  // 操作结束后必须重新做真实状态检测（不直接采信操作返回）
+  await detectAll(true)
+}
+
+/** 单个服务主按钮：运行中→重启（stop→start）；未启动/失败/未知→启动。Manager 保证幂等 */
+function operate(key) {
+  if (isBusy(key)) return
+  const name = serviceCards.find((s) => s.key === key).name
+  if (stateOf(key) === RUNNING) {
+    return runOperation(() => restartServices(key), [key], STARTING, `正在重启 ${name}（先停止，再启动并健康检查）...`)
+  }
+  return runOperation(() => startServices(key), [key], STARTING, `正在启动 ${name} ...`)
+}
+
+/** 停止单个服务：优雅停止 -> 超时强杀进程树；仅信任 Manager 台账/身份校验，不按端口 PID 误杀 */
 async function stop(key) {
   if (isBusy(key)) return
   const name = serviceCards.find((s) => s.key === key).name
-  if (stateOf(key) !== STATUS.RUNNING) {
-    addLog('warn', `${name} 未在运行，无需停止`)
-    return
-  }
   try {
     await ElMessageBox.confirm(
       `确认停止 ${name}？停止期间相关功能将不可用，可随时在本页面重新启动。`,
@@ -465,52 +588,28 @@ async function stop(key) {
   } catch {
     return
   }
-  states.value[key].status = STATUS.STOPPING // 进入「停止中」操作态
-  addLog('step', `正在停止 ${name} ...`)
-  try {
-    const res = await stopOneService(key)
-    const outcome = res.data || {}
-    appendLogs(outcome.logs)
-    if (res.code === 200 && outcome.success) {
-      addLog('success', outcome.message || `${name} 已停止`)
-    } else {
-      addLog('error', outcome.message || res.message || `${name} 停止失败`)
-    }
-  } catch (e) {
-    addLog('error', netErrMsg(e))
-  }
-  await detectAll(false)
+  await runOperation(() => stopServices(key), [key], STOPPING, `正在停止 ${name}（优先优雅停止，超时后强制结束进程树）...`)
 }
 
-/** 一键重启全部：按顺序 Spring Boot → FastAPI（串行，保证日志时序） */
-async function startAll() {
-  if (startingAll.value) return
-  startingAll.value = true
-  addLog('step', '开始按顺序重启全部服务（Spring Boot → FastAPI）...')
-  try {
-    await operate('spring-boot')
-    await operate('fast-api')
-    const allOk = stateOf('spring-boot') === STATUS.RUNNING && stateOf('fast-api') === STATUS.RUNNING
-    if (allOk) {
-      addLog('success', '所有服务已重启完成！')
-    } else {
-      addLog('error', '部分服务未能恢复，请查看上方日志定位原因')
-    }
-  } finally {
-    startingAll.value = false
-  }
+/** 一键重启全部：由 Manager 串行严格执行 stop→确认→start→健康检查 */
+function startAll() {
+  if (opInFlight.value) return
+  return runOperation(
+    () => restartServices(),
+    ['spring-boot', 'fast-api'],
+    STARTING,
+    '开始按顺序重启全部服务（Spring Boot → FastAPI）...'
+  )
 }
 
 /* ---------------- 侧栏汇总 ---------------- */
 const overallOk = computed(
-  () => stateOf('spring-boot') === STATUS.RUNNING && stateOf('fast-api') === STATUS.RUNNING
+  () => stateOf('spring-boot') === RUNNING && stateOf('fast-api') === RUNNING
 )
 const overallFail = computed(
   () =>
-    stateOf('spring-boot') === STATUS.FAILED ||
-    stateOf('fast-api') === STATUS.FAILED ||
-    stateOf('spring-boot') === STATUS.UNKNOWN ||
-    stateOf('fast-api') === STATUS.UNKNOWN
+    [FAILED, UNKNOWN].includes(stateOf('spring-boot')) ||
+    [FAILED, UNKNOWN].includes(stateOf('fast-api'))
 )
 const overallClass = computed(() =>
   overallOk.value ? 'is-ok' : overallFail.value ? 'is-fail' : 'is-warn'
@@ -520,13 +619,15 @@ const overallTitle = computed(() =>
 )
 const overallDesc = computed(() =>
   overallOk.value
-    ? '系统核心服务已全部启动并正常运行'
+    ? '系统核心服务已全部启动并通过健康检查'
     : overallFail.value
-      ? '存在启动失败的服务，请查看启动日志排查'
+      ? '存在健康异常或失败的服务，请查看日志排查'
       : '部分核心服务未运行，可一键重启全部服务'
 )
 
-/* ---------------- 打开 / 关闭 ---------------- */
+/* ---------------- 打开 / 关闭：自动检测 + 定时复检（Manager 恢复后状态自动切回） ---------------- */
+let autoTimer = null
+
 watch(
   () => props.modelValue,
   (open) => {
@@ -535,9 +636,12 @@ watch(
       clockTimer = setInterval(tick, 1000)
       clearLogs()
       detectAll(true)
-    } else if (clockTimer) {
-      clearInterval(clockTimer)
-      clockTimer = null
+      // 每 10 秒轻量复检：Manager 从宕机恢复后，来源与七态自动恢复
+      autoTimer = setInterval(() => detectAll(false, true), 10000)
+    } else {
+      if (clockTimer) clearInterval(clockTimer)
+      if (autoTimer) clearInterval(autoTimer)
+      clockTimer = autoTimer = null
     }
   }
 )
@@ -548,6 +652,7 @@ function handleClosed() {
 
 onBeforeUnmount(() => {
   if (clockTimer) clearInterval(clockTimer)
+  if (autoTimer) clearInterval(autoTimer)
 })
 </script>
 
@@ -607,6 +712,44 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: #4e5969;
   font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+/* 检测来源徽标 */
+.slc-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.slc-source__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.slc-source.is-manager {
+  color: #165dcb;
+  background: #e8f1ff;
+}
+
+.slc-source.is-manager .slc-source__dot {
+  background: #1677ff;
+  box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.16);
+}
+
+.slc-source.is-direct {
+  color: #b25b00;
+  background: #fff3e0;
+}
+
+.slc-source.is-direct .slc-source__dot {
+  background: #ff9a2e;
+  box-shadow: 0 0 0 3px rgba(255, 154, 46, 0.18);
 }
 
 /* =========================================================
@@ -756,14 +899,14 @@ onBeforeUnmount(() => {
   }
 }
 
-/* 指标 */
+/* 指标（2×2 四格：端口 / PID / 时长 / 健康） */
 .svc-card__metrics {
-  display: flex;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
 }
 
 .svc-metric {
-  flex: 1;
   background: #f7f9fe;
   border: 1px solid #eef2fb;
   border-radius: 10px;
@@ -779,10 +922,39 @@ onBeforeUnmount(() => {
 }
 
 .svc-metric__value {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 700;
   color: #1d2129;
   font-family: 'JetBrains Mono', Consolas, monospace;
+}
+
+.svc-metric__value.is-ok-text {
+  color: #00b42a;
+}
+
+.svc-metric__value.is-fail-text {
+  color: #f53f3f;
+}
+
+/* 卡片详情行：托管来源 / 错误提示 */
+.svc-card__detail {
+  margin: -2px 0 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #86909c;
+}
+
+.svc-card__detail .el-icon {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.svc-card__detail.is-error {
+  color: #f53f3f;
+  word-break: break-all;
 }
 
 /* 操作按钮 */

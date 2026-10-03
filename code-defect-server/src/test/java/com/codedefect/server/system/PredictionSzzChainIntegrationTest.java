@@ -246,14 +246,14 @@ class PredictionSzzChainIntegrationTest {
         /* ---------------- 链路三：普通用户的数据/功能边界 ---------------- */
 
         @Test
-        @DisplayName("USER 不能预测他人项目 Commit（body 403），SZZ 接口在 Security 层直接 403")
+        @DisplayName("USER 不能预测他人项目 Commit（HTTP 403 对齐 body.code），SZZ 接口在 Security 层直接 403")
         void userBlockedOnBothChains() {
                 userToken = login(USER_NAME, USER_PASS);
                 assertNotNull(userToken);
 
-                // 项目归属 ADMIN：DataScope 业务层拒绝，HTTP 200 + body.code=403
+                // 项目归属 ADMIN：DataScope 业务层拒绝，HTTP 状态码对齐 body.code=403
                 ResponseEntity<Map> predict = post("/api/predictions/" + COMMIT_ID, userToken, null);
-                assertEquals(200, predict.getStatusCode().value());
+                assertEquals(403, predict.getStatusCode().value());
                 assertEquals(403, predict.getBody().get("code"));
 
                 // /api/szz/** 仅 ADMIN：Security 过滤链真 403

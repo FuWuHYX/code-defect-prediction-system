@@ -92,6 +92,7 @@ class AuthServiceImplTest {
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.login(loginRequest("admin", "wrong-pass"), null));
+        assertEquals(401, ex.getCode());
         assertEquals("用户名或密码错误", ex.getMessage());
     }
 
@@ -102,6 +103,7 @@ class AuthServiceImplTest {
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.login(loginRequest("ghost", "any-pass"), null));
+        assertEquals(401, ex.getCode());
         assertEquals("用户名或密码错误", ex.getMessage());
     }
 
@@ -113,6 +115,7 @@ class AuthServiceImplTest {
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.login(loginRequest("admin", "Admin@123"), null));
+        assertEquals(403, ex.getCode());
         assertEquals("账号已被禁用，请联系管理员", ex.getMessage());
     }
 
@@ -151,10 +154,12 @@ class AuthServiceImplTest {
     }
 
     @Test
-    @DisplayName("getCurrentUser：用户不存在抛业务异常")
+    @DisplayName("getCurrentUser：用户不存在抛业务异常 404")
     void getCurrentUserNotFound() {
         when(sysUserMapper.selectById(99L)).thenReturn(null);
-        assertThrows(BusinessException.class, () -> service.getCurrentUser(99L));
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.getCurrentUser(99L));
+        assertEquals(404, ex.getCode());
     }
 
     @Test

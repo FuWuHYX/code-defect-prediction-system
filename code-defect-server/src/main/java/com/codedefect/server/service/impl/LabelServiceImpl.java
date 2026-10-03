@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.codedefect.server.entity.CommitInfo;
 import com.codedefect.server.mapper.CommitInfoMapper;
@@ -28,36 +29,55 @@ public class LabelServiceImpl implements LabelService {
     private final CommitInfoMapper commitInfoMapper;
 
     @Override
-    public LabelStatsVO stats() {
-        List<CommitInfo> commits = commitInfoMapper.selectList(new LambdaQueryWrapper<CommitInfo>()
-                .select(CommitInfo::getId, CommitInfo::getDefectLabel, CommitInfo::getLabelSource));
+    public LabelStatsVO stats(List<Long> visibleProjectIds) {
+        // 无任何可见项目：直接返回全零，避免 IN () 空集合查询
+        if (visibleProjectIds != null && visibleProjectIds.isEmpty()) {
+            return new LabelStatsVO(0L, 0L, 0L, 0L, 0L, 0L, new LinkedHashMap<>());
+        }
+        // 单条聚合 SQL 完成总量/正/负/临时计数，避免把全表行拉进 JVM 计数。
+        // null = ADMIN 全量；非空 = USER 仅统计自己可见项目的 Commit。
+        QueryWrapper<CommitInfo> agg = new QueryWrapper<>();
+        agg.select("COUNT(*) AS total",
+                "COALESCE(SUM(CASE WHEN defect_label = 1 THEN 1 ELSE 0 END), 0) AS positive",
+                "COALESCE(SUM(CASE WHEN defect_label = 0 THEN 1 ELSE 0 END), 0) AS negative",
+                "COALESCE(SUM(CASE WHEN defect_label IS NOT NULL "
+                        + "AND (label_source IS NULL OR label_source = '') THEN 1 ELSE 0 END), 0) AS temporary");
+        if (visibleProjectIds != null) {
+            agg.in("project_id", visibleProjectIds);
+        }
+        Map<String, Object> row = commitInfoMapper.selectMaps(agg).stream()
+                .findFirst().orElseGet(Map::of);
+        long total = asLong(row.get("total"));
+        long positive = asLong(row.get("positive"));
+        long negative = asLong(row.get("negative"));
+        long temporary = asLong(row.get("temporary"));
 
-        long total = commits.size();
-        long positive = 0;
-        long negative = 0;
-        long temporary = 0;
+        // 按有效标签来源分组计数（同样在 DB 侧聚合）
+        QueryWrapper<CommitInfo> bySrc = new QueryWrapper<>();
+        bySrc.select("label_source AS source", "COUNT(*) AS cnt")
+                .isNotNull("label_source")
+                .ne("label_source", "")
+                .groupBy("label_source");
+        if (visibleProjectIds != null) {
+            bySrc.in("project_id", visibleProjectIds);
+        }
         Map<String, Long> bySource = new LinkedHashMap<>();
-        for (CommitInfo commit : commits) {
-            Integer label = commit.getDefectLabel();
-            String source = commit.getLabelSource();
-            if (label != null) {
-                if (label == 1) {
-                    positive++;
-                } else if (label == 0) {
-                    negative++;
-                }
-                if (source == null || source.isBlank()) {
-                    temporary++;
-                }
-            }
-            if (source != null && !source.isBlank()) {
-                bySource.merge(source, 1L, Long::sum);
+        for (Map<String, Object> srcRow : commitInfoMapper.selectMaps(bySrc)) {
+            Object source = srcRow.get("source");
+            if (source != null && !source.toString().isBlank()) {
+                bySource.put(source.toString(), asLong(srcRow.get("cnt")));
             }
         }
+
         long labeled = positive + negative;
         log.info("标签治理统计：total={} labeled={} positive={} negative={} temporary={} bySource={}",
                 total, labeled, positive, negative, temporary, bySource);
         return new LabelStatsVO(total, labeled, total - labeled, positive, negative, temporary, bySource);
+    }
+
+    /** COUNT/SUM 在不同 JDBC 驱动下可能返回 Long/BigInteger/BigDecimal，统一转 long。 */
+    private static long asLong(Object value) {
+        return value instanceof Number number ? number.longValue() : 0L;
     }
 
     @Override

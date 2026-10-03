@@ -559,11 +559,20 @@ async function resumeActiveTask() {
  */
 const MAX_POLL_FAILURES = 3
 let pollFailures = 0
+// 轮询总时长上限：防止引擎任务卡死在 RUNNING（进程未重启但线程挂起）时无限轮询
+const MAX_POLL_DURATION_MS = 30 * 60 * 1000
+let pollStartedAt = 0
 
 function startPolling(taskId) {
   stopPolling()
   pollFailures = 0
+  pollStartedAt = Date.now()
   const tick = async () => {
+    if (pollStartedAt && Date.now() - pollStartedAt > MAX_POLL_DURATION_MS) {
+      stopPolling()
+      ElMessage.warning('SZZ 分析超过 30 分钟仍未完成，已停止自动刷新。请检查引擎状态或稍后点「刷新」重试')
+      return
+    }
     try {
       const res = await getSzzTask(taskId)
       pollFailures = 0

@@ -122,12 +122,21 @@ def select_negative_candidates(
     return candidates
 
 
-def _load_hashes_from_csv(path: Path, column: str) -> Set[str]:
+def _load_hashes_from_csv(
+    path: Path,
+    column: str,
+    flag_column: Optional[str] = None,
+    flag_value: str = "1",
+) -> Set[str]:
     if not Path(path).exists():
         return set()
     hashes = set()
     with open(path, "r", encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
+            # 全量明细 CSV（含标志列）时只取标志命中的行；无标志列则视为候选清单
+            if flag_column and flag_column in row:
+                if str(row.get(flag_column) or "").strip() != flag_value:
+                    continue
             value = (row.get(column) or "").strip()
             if value:
                 hashes.add(value)
@@ -198,7 +207,8 @@ def collect_inputs_for_project(
     inducing = _load_hashes_from_csv(szz_dir / "inducing_candidates.csv",
                                      "inducing_commit_hash")
     bugfix = _load_hashes_from_csv(szz_dir / "bugfix_candidates.csv",
-                                   "commit_hash")
+                                   "commit_hash",
+                                   flag_column="is_bugfix_candidate")
     szz_present = (szz_dir / "report.json").exists()
 
     # merge 集合：优先从本地仓库读取；仓库不可用时退化为空集合

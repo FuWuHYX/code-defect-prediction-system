@@ -25,7 +25,7 @@ import java.util.List;
  *   <li>model_code 必须是合法 Final Fusion code（FINAL_FUSION_LR / FINAL_FUSION_XGBOOST）</li>
  *   <li>is_default = 1 优先</li>
  *   <li>否则取 id 最大（最新注册）</li>
- *   <li>模型文件必须存在（相对路径按 engine.model-dir 解析；未配置且为相对路径时不作判定）</li>
+ *   <li>模型文件必须存在（相对路径按 engine.model-dir 解析；未配置时按工作目录解析并判定）</li>
  * </ol>
  *
  * 说明：Engine 才是真正的模型加载方，其文件校验是硬约束；Spring 侧这里的
@@ -115,7 +115,10 @@ public class FusionModelResolver {
 
     /**
      * 文件存在性判定（模型激活校验与解析选择共用同一份口径）。
-     * 绝对路径：直接判断；相对路径：仅当配置了 engine.model-dir 时判断。
+     *
+     * <p>绝对路径：直接判断；相对路径：优先按 {@code engine.model-dir} 解析，
+     * 未配置时退回 JVM 工作目录（{@code user.dir}）解析。相对路径同样做真实性
+     * 判定（缺失返回 false 并告警），避免「相对路径恒为 true」导致文件校验形同虚设。</p>
      */
     public boolean modelFileExists(ModelInfo model) {
         String filePath = model.getFilePath();
@@ -124,18 +127,17 @@ public class FusionModelResolver {
             return false;
         }
         Path path = Paths.get(filePath);
+        Path resolved;
         if (path.isAbsolute()) {
-            if (Files.exists(path)) {
-                return true;
-            }
-            log.warn("model_info id={} file_path 不存在，跳过：{}", model.getId(), filePath);
-            return false;
+            resolved = path;
+        } else if (StringUtils.hasText(engineModelDir)) {
+            resolved = Paths.get(engineModelDir).resolve(filePath);
+        } else {
+            // 未配置 model-dir：退回工作目录解析；解析后仍不存在则判定为缺失
+            resolved = Paths.get(System.getProperty("user.dir", ".")).resolve(filePath);
+            log.warn("engine.model-dir 未配置，相对路径按工作目录解析：{} -> {}",
+                    filePath, resolved);
         }
-        if (!StringUtils.hasText(engineModelDir)) {
-            // 无法可靠解析相对路径：不判定为缺失，交由 Engine 最终把关
-            return true;
-        }
-        Path resolved = Paths.get(engineModelDir).resolve(filePath);
         if (Files.exists(resolved)) {
             return true;
         }

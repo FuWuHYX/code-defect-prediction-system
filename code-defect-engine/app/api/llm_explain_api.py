@@ -34,12 +34,19 @@ def explain_with_llm(
         description="true 时忽略已缓存解释重新调用 LLM，并覆盖缓存",
     ),
 ) -> ApiResponse[LlmExplainResponse]:
-    """基于 Final Fusion 预测 + SHAP + 实际 Diff 生成六段 LLM 解释。"""
+    """基于 Final Fusion 预测 + SHAP + 实际 Diff 生成六段 LLM 解释。
+
+    生产/演示路径默认开启本地兜底：真实 LLM 不可用（未配置/超时/不可达/
+    响应异常/JSON 解析失败）时，用规则兜底仍返回结构完整的解释，
+    provider=local-fallback，避免整条链路失败。
+    """
     logger.info("LLM explain request commit_id=%s top_n=%s refresh=%s",
                 commit_id, top_n, refresh)
     try:
         data = execute_llm_explanation(
-            commit_id, top_n=top_n, force_refresh=refresh)
+            commit_id, top_n=top_n, force_refresh=refresh,
+            allow_fallback=True,
+        )
     except FusionInferenceError as e:
         logger.warning(
             "LLM explain aborted (fusion) commit_id=%s code=%s msg=%s",

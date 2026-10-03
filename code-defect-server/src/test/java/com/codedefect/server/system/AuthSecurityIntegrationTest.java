@@ -137,13 +137,15 @@ class AuthSecurityIntegrationTest {
 
     @Test
     @Order(5)
-    @DisplayName("登录失败：密码错误 / 用户不存在 → code=500“用户名或密码错误”")
+    @DisplayName("登录失败：密码错误 / 用户不存在 → 401“用户名或密码错误”")
     void loginFailures() {
         ResponseEntity<Map> wrong = postLogin(ADMIN_NAME, "wrong-password");
-        assertEquals(500, wrong.getBody().get("code"));
+        assertEquals(401, wrong.getStatusCode().value());
+        assertEquals(401, wrong.getBody().get("code"));
 
         ResponseEntity<Map> unknown = postLogin("__no_such_user__", "whatever");
-        assertEquals(500, unknown.getBody().get("code"));
+        assertEquals(401, unknown.getStatusCode().value());
+        assertEquals(401, unknown.getBody().get("code"));
     }
 
     @Test

@@ -25,6 +25,20 @@ spring:
       max-request-size: 10MB
 
 # =========================================================
+# Actuator：仅开放 health 端点，供 8123 服务控制台 Manager 探活
+# （聚合状态包含数据库连通性；不暴露任何细节与其他端点）
+# =========================================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+      show-components: never
+
+# =========================================================
 # Python AI 引擎（FastAPI / code-defect-engine）配置
 # internal-token 与引擎侧 ENGINE_INTERNAL_TOKEN 必须一致，
 # 由本服务在调用引擎时通过 X-Engine-Token 请求头携带，前端不可见。

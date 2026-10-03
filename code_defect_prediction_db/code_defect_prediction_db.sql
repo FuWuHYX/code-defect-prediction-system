@@ -4,8 +4,36 @@
 -- MySQL 8.x
 -- =========================================================
 
-DROP DATABASE IF EXISTS code_defect_prediction_db;
-CREATE DATABASE code_defect_prediction_db
+-- ###########################################################################
+-- # !! 安全保险：防止「全选直接执行」误删整库
+-- # -----------------------------------------------------------------------
+-- # 本脚本含 DROP DATABASE / DROP TABLE 等破坏性语句，受总开关保护：
+-- #
+-- #   @confirm_rebuild = 0（默认，安全模式）
+-- #     * 跳过 DROP DATABASE、跳过全部 DROP TABLE（语句被替换成提示 SELECT）
+-- #     * CREATE DATABASE / CREATE TABLE 均为 IF NOT EXISTS，已存在不重建
+-- #     * 初始化数据使用 INSERT IGNORE，已存在不覆盖
+-- #     => 安全模式下即使全选执行，也【不会改动任何现有数据】，
+-- #        仅末尾的只读检查 SELECT 正常出结果
+-- #
+-- #   @confirm_rebuild = 1（重建模式，会清空全部数据！）
+-- #     确实要从零重建时：把下面【第 1 步】的 0 改成 1，再全选执行。
+-- #     注意开关是会话变量，必须在同一个查询窗口/同一会话内连续执行。
+-- ###########################################################################
+
+-- 【第 1 步：安全总开关】需要重建时手动改为 1，平时务必保持 0
+SET @confirm_rebuild := 0;
+
+-- 【第 2 步】DROP DATABASE：仅当开关 = 1 才真正执行，否则替换为提示 SELECT
+SET @_guard_sql := IF(@confirm_rebuild = 1,
+    'DROP DATABASE code_defect_prediction_db',
+    'SELECT ''[安全保险] @confirm_rebuild<>1，已跳过 DROP DATABASE，现有数据库完好'' AS 安全提示');
+PREPARE _guard_stmt FROM @_guard_sql;
+EXECUTE _guard_stmt;
+DEALLOCATE PREPARE _guard_stmt;
+
+-- 安全模式下库已存在不报错；重建模式下库刚被删除，此处重新创建
+CREATE DATABASE IF NOT EXISTS code_defect_prediction_db
     DEFAULT CHARACTER SET utf8mb4
     COLLATE utf8mb4_unicode_ci;
 
@@ -13,11 +41,19 @@ USE code_defect_prediction_db;
 
 SET FOREIGN_KEY_CHECKS = 0;
 
+-- 【第 3 步】11 张业务表的 DROP TABLE 同样受总开关保护
+-- （已关闭外键检查，删除顺序无关；external_dataset_sample 不在本脚本，不受影响）
+SET @_guard_sql := IF(@confirm_rebuild = 1,
+    'DROP TABLE IF EXISTS shap_result, szz_review_decision, sys_operation_log, analysis_task, prediction_result, model_info, feature_data, commit_file, commit_info, project, sys_user',
+    'SELECT ''[安全保险] @confirm_rebuild<>1，已跳过全部 DROP TABLE，现有表结构与数据完好'' AS 安全提示');
+PREPARE _guard_stmt FROM @_guard_sql;
+EXECUTE _guard_stmt;
+DEALLOCATE PREPARE _guard_stmt;
+
 -- =========================================================
 -- 1. 系统用户表 sys_user
 -- =========================================================
-DROP TABLE IF EXISTS sys_user;
-CREATE TABLE sys_user (
+CREATE TABLE IF NOT EXISTS sys_user (
     id              BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '用户ID',
     username        VARCHAR(50)  NOT NULL COMMENT '用户名',
     password_hash   VARCHAR(255) NOT NULL COMMENT '密码哈希',
@@ -48,8 +84,7 @@ CREATE TABLE sys_user (
 -- =========================================================
 -- 2. 项目表 project
 -- =========================================================
-DROP TABLE IF EXISTS project;
-CREATE TABLE project (
+CREATE TABLE IF NOT EXISTS project (
     id                  BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '项目ID',
     project_name        VARCHAR(150) NOT NULL COMMENT '项目名称',
     project_key         VARCHAR(100) NOT NULL COMMENT '项目唯一标识',
@@ -85,9 +120,8 @@ CREATE TABLE project (
 -- =========================================================
 -- 3. Commit提交信息表 commit_info
 -- =========================================================
-DROP TABLE IF EXISTS commit_info;
-CREATE TABLE commit_info (
-    id              BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT 'Commit记录ID',
+CREATE TABLE IF NOT EXISTS commit_info (
+    id              BIGINT       NOT NULL AUTO_INCREMENT COMMENT 'Commit记录ID',
     project_id      BIGINT       NOT NULL COMMENT '所属项目ID',
     commit_hash     VARCHAR(64)  NOT NULL COMMENT '完整Commit Hash',
     short_hash      VARCHAR(16)  DEFAULT NULL COMMENT '短Commit Hash',
@@ -95,7 +129,7 @@ CREATE TABLE commit_info (
     author_name     VARCHAR(150) DEFAULT NULL COMMENT '代码作者',
     author_email    VARCHAR(150) DEFAULT NULL COMMENT '作者邮箱',
     committer_name  VARCHAR(150) DEFAULT NULL COMMENT '提交者名称',
-    commit_message  TEXT         COMMENT 'Commit提交信息',
+    commit_message  MEDIUMTEXT   COMMENT 'Commit提交信息',
     commit_time     DATETIME     NOT NULL COMMENT 'Commit提交时间',
     added_lines     INT          NOT NULL DEFAULT 0 COMMENT '新增代码行数',
     deleted_lines   INT          NOT NULL DEFAULT 0 COMMENT '删除代码行数',
@@ -108,10 +142,10 @@ CREATE TABLE commit_info (
     create_time     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     update_time     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
 
+    PRIMARY KEY (id),
     CONSTRAINT fk_commit_project
         FOREIGN KEY (project_id) REFERENCES project(id)
         ON DELETE CASCADE ON UPDATE CASCADE,
-
     UNIQUE KEY uk_project_commit_hash (project_id, commit_hash),
     INDEX idx_commit_project_time (project_id, commit_time),
     INDEX idx_commit_time (commit_time),
@@ -128,8 +162,7 @@ CREATE TABLE commit_info (
 -- =========================================================
 -- 4. Commit修改文件表 commit_file
 -- =========================================================
-DROP TABLE IF EXISTS commit_file;
-CREATE TABLE commit_file (
+CREATE TABLE IF NOT EXISTS commit_file (
     id              BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '修改文件记录ID',
     commit_id       BIGINT        NOT NULL COMMENT '所属Commit ID',
     old_file_path   VARCHAR(1000) DEFAULT NULL COMMENT '修改前文件路径',
@@ -159,8 +192,7 @@ CREATE TABLE commit_file (
 -- =========================================================
 -- 5. Commit代码特征表 feature_data
 -- =========================================================
-DROP TABLE IF EXISTS feature_data;
-CREATE TABLE feature_data (
+CREATE TABLE IF NOT EXISTS feature_data (
     id              BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '特征记录ID',
     commit_id       BIGINT       NOT NULL COMMENT '所属Commit ID',
 
@@ -207,8 +239,7 @@ CREATE TABLE feature_data (
 -- =========================================================
 -- 6. 模型信息表 model_info
 -- =========================================================
-DROP TABLE IF EXISTS model_info;
-CREATE TABLE model_info (
+CREATE TABLE IF NOT EXISTS model_info (
     id              BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '模型ID',
     model_name      VARCHAR(150) NOT NULL COMMENT '模型显示名称',
     model_code      VARCHAR(100) NOT NULL COMMENT '模型唯一标识',
@@ -242,8 +273,7 @@ CREATE TABLE model_info (
 -- =========================================================
 -- 7. 缺陷预测结果表 prediction_result
 -- =========================================================
-DROP TABLE IF EXISTS prediction_result;
-CREATE TABLE prediction_result (
+CREATE TABLE IF NOT EXISTS prediction_result (
     id                  BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '预测结果ID',
     commit_id           BIGINT       NOT NULL COMMENT '所属Commit ID',
     model_id            BIGINT       NOT NULL COMMENT '预测模型ID',
@@ -299,8 +329,7 @@ CREATE TABLE prediction_result (
 -- =========================================================
 -- 8. SHAP模型解释结果表 shap_result
 -- =========================================================
-DROP TABLE IF EXISTS shap_result;
-CREATE TABLE shap_result (
+CREATE TABLE IF NOT EXISTS shap_result (
     id                   BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT 'SHAP记录ID',
     prediction_id        BIGINT       NOT NULL COMMENT '预测结果ID',
     feature_name         VARCHAR(150) NOT NULL COMMENT '特征名称',
@@ -326,8 +355,7 @@ CREATE TABLE shap_result (
 -- =========================================================
 -- 9. 项目分析任务表 analysis_task
 -- =========================================================
-DROP TABLE IF EXISTS analysis_task;
-CREATE TABLE analysis_task (
+CREATE TABLE IF NOT EXISTS analysis_task (
     id                  BIGINT PRIMARY KEY AUTO_INCREMENT COMMENT '分析任务ID',
     project_id          BIGINT       NOT NULL COMMENT '所属项目ID',
     created_by          BIGINT       DEFAULT NULL COMMENT '创建用户ID',
@@ -369,8 +397,7 @@ CREATE TABLE analysis_task (
 -- =========================================================
 -- 10. 操作审计日志表 sys_operation_log
 -- =========================================================
-DROP TABLE IF EXISTS sys_operation_log;
-CREATE TABLE sys_operation_log (
+CREATE TABLE IF NOT EXISTS sys_operation_log (
     id                  BIGINT       PRIMARY KEY AUTO_INCREMENT COMMENT '日志ID',
     user_id             BIGINT       DEFAULT NULL COMMENT '操作人ID（匿名接口如登录失败时为空）',
     username            VARCHAR(50)  DEFAULT NULL COMMENT '操作人用户名快照',
@@ -398,12 +425,34 @@ CREATE TABLE sys_operation_log (
   COMMENT='操作审计日志表';
 
 -- =========================================================
+-- 11. SZZ 审核决策表 szz_review_decision
+-- 替代引擎本地 review_decisions.json，避免引擎目录清理/迁移丢审核进度
+-- =========================================================
+CREATE TABLE IF NOT EXISTS szz_review_decision (
+    id           BIGINT       PRIMARY KEY AUTO_INCREMENT COMMENT '决策ID',
+    project_id   BIGINT       NOT NULL COMMENT '所属项目ID',
+    commit_id    BIGINT       NOT NULL COMMENT '候选 inducing commit 的 commit_info.id',
+    decision     VARCHAR(16)  NOT NULL COMMENT '审核决策：ACCEPT/REJECT',
+    note         VARCHAR(500) DEFAULT NULL COMMENT '审核备注',
+    commit_hash  VARCHAR(64)  DEFAULT NULL COMMENT 'inducing commit hash 快照',
+    updated_at   DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
+                 ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+
+    UNIQUE KEY uk_szz_decision (project_id, commit_id),
+    INDEX idx_szz_decision_project (project_id)
+) ENGINE=InnoDB
+  DEFAULT CHARSET=utf8mb4
+  COLLATE=utf8mb4_unicode_ci
+  COMMENT='SZZ 审核决策表';
+
+-- =========================================================
 -- 初始化 Final Fusion 模型（与 Engine models/ 目录下已训练产物对应）
 -- 在线预测 / Dashboard 仅识别 FINAL_FUSION_LR / FINAL_FUSION_XGBOOST；
 -- file_path 为相对于 Engine 工作目录的路径，必须与实际模型文件一致。
 -- 指标取自模型 meta.json 的留出测试集（test）结果。
 -- =========================================================
-INSERT INTO model_info (
+-- INSERT IGNORE：安全模式重复执行时，已存在的同 (model_code, model_version) 行会被跳过
+INSERT IGNORE INTO model_info (
     model_name, model_code, model_type, model_version,
     framework, file_path, train_samples, train_time,
     precision_score, recall_score, f1_score, roc_auc, pr_auc,
@@ -439,25 +488,42 @@ INSERT INTO model_info (
 );
 
 -- =========================================================
--- 初始化用户
+-- 初始化用户（密码:123456）
 -- =========================================================
-INSERT INTO sys_user (
-    id, username, password_hash, nickname, email, avatar, gender,
+-- INSERT IGNORE：安全模式重复执行时，已存在的 admin/testuser 行会被跳过，绝不覆盖
+INSERT IGNORE INTO sys_user (
+    id, username, password_hash, nickname, email, phone, avatar, gender,
     role, status, last_login_time, is_deleted, create_time, update_time
 ) VALUES
 (
     1, 'admin',
     '$2a$10$vUhM5vR9zt9Bw7tlERvdcuJ27kioF3/KqL6Y6RnSy5B.dB5MANXC.',
-    '系统管理员', NULL, NULL, 1,
-    'ADMIN', 1, NULL, 0,
-    '2026-09-26 22:40:19', '2026-09-26 22:40:19'
+    '系统管理员',
+    'admin@example.com',
+    '13800000000',
+    'https://tse1.mm.bing.net/th/id/OIP.CtkZJG8iFPtQUSLFXfNzlAHaGx?r=0&rs=1&pid=ImgDetMain&o=7&rm=3',
+    1,
+    'ADMIN',
+    1,
+    '2026-10-03 08:16:07',
+    0,
+    '2026-09-26 22:40:19',
+    '2026-10-03 08:54:37'
 ),
 (
     2, 'testuser',
     '$2a$10$Mykhezz6gkgxeRu76HtpeOAIVGoGrDF1x3cA0Kaq.dbpQ8TUoEFE.',
-    '测试用户', 'testuser@example.com', NULL, 0,
-    'USER', 1, NULL, 0,
-    '2026-09-26 22:46:20', '2026-09-26 22:46:20'
+    '测试用户',
+    'testuser@example.com',
+    '13800000001',
+    'https://imgs.qiubiaoqing.com/qiubiaoqing/user_pre_up_imgs/682f249d9830eSan.jpg',
+    0,
+    'USER',
+    1,
+    NULL,
+    0,
+    '2026-09-26 22:46:20',
+    '2026-10-03 08:55:28'
 );
 
 
@@ -473,5 +539,33 @@ SELECT TABLE_NAME,ENGINE,TABLE_COMMENT,TABLE_ROWS
 FROM INFORMATION_SCHEMA.TABLES 
 WHERE TABLE_SCHEMA='code_defect_prediction_db';
 
-SET FOREIGN_KEY_CHECKS = 1;
+-- =========================================================
+-- 项目样本展示
+-- =========================================================
+USE code_defect_prediction_db;
 
+SELECT 
+    p.id,
+    p.project_name,
+    p.project_key,
+    p.language,
+    COUNT(c.id) AS commits,
+    SUM(CASE WHEN c.defect_label = 1 THEN 1 ELSE 0 END) AS 正样本,
+    SUM(CASE WHEN c.defect_label = 0 THEN 1 ELSE 0 END) AS 负样本,
+    SUM(CASE WHEN c.defect_label IS NULL THEN 1 ELSE 0 END) AS 未标注
+FROM project p
+LEFT JOIN commit_info c ON c.project_id = p.id AND c.is_deleted = 0
+WHERE p.is_deleted = 0
+GROUP BY p.id, p.project_name, p.project_key, p.language
+ORDER BY commits DESC, p.project_name;
+
+SELECT 
+    (SELECT COUNT(*) FROM project WHERE is_deleted = 0) AS 项目总数,
+    (SELECT COUNT(*) FROM commit_info WHERE is_deleted = 0) AS commits总数,
+    (SELECT COUNT(*) FROM commit_info WHERE defect_label = 1 AND is_deleted = 0) AS 正样本,
+    (SELECT COUNT(*) FROM commit_info WHERE defect_label = 0 AND is_deleted = 0) AS 负样本,
+    (SELECT COUNT(*) FROM commit_info WHERE defect_label IS NULL AND is_deleted = 0) AS 未标注;
+    
+    
+ 
+ SET FOREIGN_KEY_CHECKS = 1;

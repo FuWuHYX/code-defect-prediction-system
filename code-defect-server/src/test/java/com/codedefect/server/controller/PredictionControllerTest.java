@@ -101,7 +101,8 @@ class PredictionControllerTest {
                 .thenThrow(new BusinessException(404, "Commit 不存在：404"));
 
         mockMvc.perform(post("/api/predictions/404"))
-                .andExpect(status().isOk())
+                // GlobalExceptionHandler 将 HTTP 状态码对齐 body.code（404）
+                .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404))
                 .andExpect(jsonPath("$.message").value("Commit 不存在：404"))
                 .andExpect(jsonPath("$.data").doesNotExist());
@@ -148,7 +149,8 @@ class PredictionControllerTest {
                 .thenThrow(new BusinessException(500, "AI 解释生成失败：LLM 调用超时"));
 
         mockMvc.perform(post("/api/predictions/62/explanation"))
-                .andExpect(status().isOk())
+                // GlobalExceptionHandler 将 HTTP 状态码对齐 body.code（500）
+                .andExpect(status().isInternalServerError())
                 .andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("AI 解释生成失败：LLM 调用超时"))
                 .andExpect(jsonPath("$.data").doesNotExist());

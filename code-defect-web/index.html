@@ -2,6 +2,9 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- 跨站头像图床常基于 Referer 防盗链：整页不发送 Referer，使外链头像可正常加载；
+         本系统鉴权不依赖 Referer（JWT 走 Authorization 头），无副作用。 -->
+    <meta name="referrer" content="no-referrer" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>代码缺陷预测与可解释分析系统</title>

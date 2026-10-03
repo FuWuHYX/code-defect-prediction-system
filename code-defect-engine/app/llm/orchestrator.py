@@ -9,10 +9,12 @@
     → LlmExplainResponse
 
 LLM 不参与分类：本模块不产出也不修改 label/probability/riskLevel。
-任何 LLM 失败抛 LlmError（带 error_code），由调用方落 FAILED 状态，
-不影响已存在的 prediction_result 预测字段。
+默认任何 LLM 失败抛 LlmError（带 error_code），由调用方落 FAILED 状态，
+不影响已存在的 prediction_result 预测字段；allow_fallback=True 时改为
+用本地规则兜底生成解释（provider=local-fallback），保证无外网大模型时仍可用。
 """
 
+import json
 import time
 from typing import Callable, Optional
 
@@ -30,6 +32,11 @@ from app.llm.base import LLMClient
 from app.llm.commit_context import load_commit_context
 from app.llm.errors import LlmError
 from app.llm.factory import build_llm_client
+from app.llm.fallback import (
+    FALLBACK_MODEL,
+    FALLBACK_PROVIDER,
+    build_fallback_segments,
+)
 from app.llm.json_parser import parse_llm_json
 from app.llm.prompt_builder import build_messages
 from app.llm.shap_context import format_shap_context
@@ -47,6 +54,7 @@ def execute_llm_explanation(
     prediction_func: Callable = execute_online_prediction,
     use_cache: bool = True,
     force_refresh: bool = False,
+    allow_fallback: bool = False,
 ) -> LlmExplainResponse:
     """执行一次 LLM 风险解释。
 
@@ -55,6 +63,10 @@ def execute_llm_explanation(
 
     use_cache=True 时，按 (commit, 模型, top_n, Prompt 版本) 复用历史解释，
     命中则不调用 LLM；force_refresh=True 跳过读取并覆盖写回缓存。
+
+    allow_fallback=True 时，LLM 调用/解析失败（含未配置）不再抛错，
+    而是用本地规则兜底生成六段解释（provider=local-fallback），
+    并同样写缓存；默认 False 保持既有调用方（含单测）行为不变。
     """
     if not isinstance(top_n, int) or not (1 <= top_n <= MAX_TOP_N):
         raise FusionInferenceError(
@@ -94,19 +106,32 @@ def execute_llm_explanation(
         shap_block = format_shap_context(prediction, top_n)
         messages = build_messages(commit=commit_ctx, prediction_block=shap_block)
 
-        client = llm_client or build_llm_client()
-
-        # 4. 调用 LLM
+        # 4. 调用 LLM + 解析
+        #    失败（未配置/超时/不可达/HTTP/响应异常/JSON 解析失败）时，
+        #    若允许兜底则改用本地规则生成六段解释，否则按协议抛 LlmError。
         t0 = time.perf_counter()
-        raw = client.generate(
-            messages,
-            temperature=settings.LLM_TEMPERATURE,
-            max_tokens=settings.LLM_MAX_TOKENS,
-        )
+        try:
+            client = llm_client or build_llm_client()
+            raw = client.generate(
+                messages,
+                temperature=settings.LLM_TEMPERATURE,
+                max_tokens=settings.LLM_MAX_TOKENS,
+            )
+            # 5. 解析稳定 JSON（失败抛 LLM_JSON_PARSE_ERROR）
+            parsed = parse_llm_json(raw.content)
+            provider, model = raw.provider, raw.model
+            raw_text = raw.content
+        except LlmError as e:
+            if not allow_fallback:
+                raise
+            logger.warning(
+                "LLM explanation fallback commit_id=%s code=%s msg=%s",
+                commit_id, e.error_code, e,
+            )
+            parsed = build_fallback_segments(prediction, commit_ctx, e)
+            provider, model = FALLBACK_PROVIDER, FALLBACK_MODEL
+            raw_text = json.dumps(parsed.to_dict(), ensure_ascii=False)
         inference_time_ms = int(round((time.perf_counter() - t0) * 1000))
-
-        # 5. 解析稳定 JSON（失败抛 LLM_JSON_PARSE_ERROR）
-        parsed = parse_llm_json(raw.content)
     finally:
         if own_conn is not None:
             own_conn.close()
@@ -117,7 +142,7 @@ def execute_llm_explanation(
     logger.info(
         "LLM explanation ok commit_id=%s provider=%s model=%s elapsed_ms=%d "
         "shap=%s diff_truncated=%s files=%d/%d",
-        commit_id, raw.provider, raw.model, inference_time_ms,
+        commit_id, provider, model, inference_time_ms,
         shap_ok, commit_ctx.diff_truncated,
         commit_ctx.included_files, commit_ctx.file_count,
     )
@@ -138,10 +163,10 @@ def execute_llm_explanation(
         risk_code=parsed.risk_code,
         modify_suggestion=parsed.modify_suggestion,
         test_suggestion=parsed.test_suggestion,
-        llm_provider=raw.provider,
-        llm_model=raw.model,
+        llm_provider=provider,
+        llm_model=model,
         inference_time_ms=inference_time_ms,
-        raw_response=raw.content,
+        raw_response=raw_text,
         shap_available=shap_ok,
         diff_source=commit_ctx.diff_source,
         diff_truncated=commit_ctx.diff_truncated,

@@ -81,10 +81,36 @@ def test_health_check_is_exempt_from_internal_auth(auth_enabled):
 
 
 def test_auth_disabled_when_token_not_configured(monkeypatch):
-    """未配置 ENGINE_INTERNAL_TOKEN：不拦截（仅本地开发）。"""
+    """未配置 ENGINE_INTERNAL_TOKEN 但显式开启本地逃生开关：不拦截（仅本地开发）。"""
     monkeypatch.setattr(settings, "INTERNAL_TOKEN", "")
+    monkeypatch.setattr(settings, "ALLOW_UNAUTHENTICATED", True)
 
     resp = client.post(PROBE_PATH, json=PROBE_BODY)
+
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 200
+
+
+def test_fail_closed_when_token_missing_and_escape_disabled(monkeypatch):
+    """fail-closed：token 未配置且未显式开启逃生开关 → 503 拒绝，防止内部写接口裸奔。"""
+    monkeypatch.setattr(settings, "INTERNAL_TOKEN", "")
+    monkeypatch.setattr(settings, "ALLOW_UNAUTHENTICATED", False)
+
+    resp = client.post(PROBE_PATH, json=PROBE_BODY)
+
+    assert resp.status_code == 503
+    body = resp.json()
+    assert body["code"] == 503
+    assert body["errorCode"] == "ENGINE_AUTH_NOT_CONFIGURED"
+    assert body["data"] is None
+
+
+def test_health_exempt_even_when_auth_not_configured(monkeypatch):
+    """即使 fail-closed 生效，健康检查仍免鉴权（供 Spring Boot / 探活使用）。"""
+    monkeypatch.setattr(settings, "INTERNAL_TOKEN", "")
+    monkeypatch.setattr(settings, "ALLOW_UNAUTHENTICATED", False)
+
+    resp = client.get("/api/engine/health")
 
     assert resp.status_code == 200
     assert resp.json()["code"] == 200

@@ -16,3 +16,7 @@
 
 # Docker 构建等本地日志
 /docker-build.log
+
+# 服务控制台 Manager 运行时发现文件与托管子进程日志（本机动态生成，不入库）
+/.manager-runtime.json
+/.manager-logs/

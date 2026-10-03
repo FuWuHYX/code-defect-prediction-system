@@ -11,6 +11,7 @@
 import hashlib
 import json
 import os
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -74,7 +75,7 @@ def load(commit_id: int, model_id: int,
 def save(resp: LlmExplainResponse, top_n: int) -> None:
     path = _path(resp.commit_id, resp.model_id, top_n)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
+    tmp = path.with_name(f"{path.stem}.{uuid.uuid4().hex}.tmp")
     payload = {
         "cachedAt": _now(),
         "promptVersion": PROMPT_VERSION,

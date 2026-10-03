@@ -8,14 +8,14 @@ XGBoost / CodeBERT / 融合模型推理、SHAP 可解释分析、LLM 风险解�
 
 Python 3.10+（开发环境 3.12） · FastAPI · Uvicorn · Pydantic v2 · NumPy · Pandas ·
 scikit-learn · XGBoost · PyTorch · Transformers（microsoft/codebert-base）· SHAP ·
-GitPython · PyMySQL · python-dotenv · pytest
+GitPython · PyMySQL · PyYAML（项目/爬虫配置）· python-dotenv · pytest
 
 ## 目录结构
 
 ```text
 code-defect-engine/
 ├── app/
-│   ├── api/              # 接口层（17 个路由模块，见下方接口总览）
+│   ├── api/              # 接口层（14 个 *_api.py 路由模块，见下方接口总览）
 │   ├── core/             # 统一配置 config.py、结构化日志/请求ID logger.py
 │   ├── git/              # Git 仓库 clone/pull、Commit 历史与 Diff 解析（协议/域名白名单、超时）
 │   ├── feature/          # JIT 缺陷特征：代码规模/复杂度/修改行为/历史特征
@@ -33,13 +33,17 @@ code-defect-engine/
 │   ├── data_collection/  # 项目采集、外部数据集导入、负样本候选
 │   ├── training/         # 后台训练任务状态管理 + 任务文件保留期清理
 │   └── schemas/          # Pydantic 请求/响应模型
-├── scripts/              # 离线脚本：采集/建集/SZZ/训练/评估/预测（22 个）
-├── tests/                # pytest 测试（450 个用例）
+├── manager/              # 独立服务控制台 Manager(:8123)：启停 8080/8000（FastAPI+psutil，见下文）
+├── scripts/              # 离线脚本：爬虫/采集/SZZ/负样本/建集/训练/评估/预测（28 个，见下方脚本一览）
+├── tests/                # pytest 测试（32 个文件，约 390 个测试函数）
 ├── data/
-│   ├── projects.yaml     # 待采集项目配置
-│   └── fusion/           # 融合数据集（fusion_dataset.npz，随仓库提供）
+│   ├── projects.yaml     # 正式待采集项目配置（爬虫 --merge 写入此文件）
+│   ├── projects.crawled*.yaml  # GitHub 爬虫产出的批次配置（gitignore）
+│   ├── embeddings/       # CodeBERT 768 维向量逐提交缓存（重建数据集时增量续算）
+│   ├── fusion/           # 融合数据集 fusion_dataset.npz（15 JIT + 768 语义 = 783 维）
+│   └── external/         # 外部数据集原始 CSV/JSON（如 MOJ_SDP，仅留档与外部基线实验）
 ├── models/               # 训练产物（.joblib/.json/.pkl + codebert-base，不入库，见下文）
-├── results/              # 实验结果与后台任务文件（自动保留期清理）
+├── results/              # 实验结果、审核 CSV 与后台任务文件（自动保留期清理）
 ├── repositories/         # 克隆的 Git 仓库（不入库）
 ├── main.py               # FastAPI 入口（鉴权/请求ID/CORS 中间件）
 ├── requirements.txt
@@ -114,9 +118,60 @@ Web 化长任务接口位于 `/internal` 前缀（同样受内部令牌保护）
   - `models/codebert-base/`（约 475 MB，CodeBERT 权重与词表）。
   迁移到演示机时需**整体拷贝 `models/` 目录**；缺失时代码会尝试经 HuggingFace 镜像
   （`HF_ENDPOINT`，默认 `https://hf-mirror.com`）重新下载 codebert-base。
-- `data/fusion/fusion_dataset.npz`（约 0.4 MB）随仓库提供；重建可运行
-  `scripts/run_final_fusion.py` / `scripts/prepare_dataset.py`。
-- MySQL 为只读数据源（标签等），连接信息见 `.env`。
+- `data/fusion/fusion_dataset.npz`：融合训练数据集，**783 维 = 15 维 JIT + 768 维
+  CodeBERT**，按固定 70/15/15（seed=42）切分；随仓库提供一份初始集，扩样本后用
+  `scripts/run_final_retrain.py --skip-finetune` 重建（向量逐提交缓存于 `data/embeddings/`，
+  中断可续）。当前迭代为 10,621 个已标注样本（正 2,656 / 负 7,965）。
+- MySQL 为只读数据源（标签等），连接信息见 `.env`；训练宇宙唯一定义
+  `commit_info.defect_label IN (0,1)`，外部表 `external_dataset_sample` 不参与。
+- **版本纪律**：`run_final_fusion.py` 产出 LR + XGBoost 两候选并写 `model_info`，
+  版本号取「磁盘文件版本 / 库内版本」最大值 +1，**只递增、绝不覆盖**；训练≠上线，
+  需在前端模型管理手动「设为激活」（解析器只认 `FINAL_FUSION_*` 的默认模型）。
+  当前线上为 Final Fusion-XGBoost v3（测试集 ROC-AUC≈0.872 / PR-AUC≈0.800 / F1≈0.696）。
+
+## 离线脚本一览（scripts/，28 个）
+
+均可用引擎虚拟环境直接运行（仓库根执行示例）：
+`.\code-defect-engine\.venv\Scripts\python.exe -X utf8 code-defect-engine\scripts\<name>.py`
+
+| 分组 | 脚本 | 用途 |
+| --- | --- | --- |
+| 项目发现/采集 | `crawl_github_projects.py` | GitHub Search API 批量发现仓库生成 YAML（`--merge` 并入 projects.yaml，支持 `GITHUB_TOKEN`） |
+|  | `collect_projects.py` | 按 YAML clone→解析 Commit/Diff→15 维 JIT 特征，幂等断点续采，不写标签（`--only` 单项目） |
+| SZZ 标注 | `run_szz.py` / `run_szz_batch.py` | 单项目 / 批量 B-SZZ，产出候选（CLI 只出文件不写库） |
+|  | `enrich_szz_review.py` / `import_szz_review.py` | 丰富 blame 证据；把人工 ACCEPT 的候选回写 `defect_label=1` |
+|  | `export_labeling_candidates.py` | 导出标注候选 |
+| 负样本 | `export_negative_candidates.py` | 按规则筛干净提交，导出待人工审核 CSV（不自动标 0） |
+|  | `import_negative_candidates.py` | 读 CSV 中 `CONFIRMED` 行，dry-run/`--apply` 写 `defect_label=0`（带 IS NULL 保护） |
+| 盘点 | `audit_labels.py` | 只读统计各项目正负标签、来源分布与未标注量 |
+| 数据集/重训 | `prepare_dataset.py` / `build_dataset.py` | 早期数据集准备/构建 |
+|  | `run_final_retrain.py` | 统一宇宙 + 固定切分 + CodeBERT 编码 → 783 维 npz（`--skip-finetune` 跳过 GPU 微调） |
+| 训练 | `train.py` | 15 维 JIT XGBoost 基线训练 |
+|  | `train_semantic_baseline.py` / `train_codebert.py` / `run_multiseed.py` | 语义 LR / CodeBERT 微调 / 多种子 |
+|  | `run_final_fusion.py` | Final Fusion（LR + XGBoost）训练并登记 `model_info`，版本自增 |
+|  | `train_incremental.py` | 增量训练与评估 |
+| 评估/预测 | `evaluate_codebert.py` / `check_model.py` / `check_gpu.py` | 模型评估、产物体检、GPU/CUDA 探测 |
+|  | `predict_commit.py` / `predict_fusion.py` | 命令行单提交预测 / 融合预测 |
+| 外部基线 | `convert_moj_sdp_dataset.py` / `import_external_dataset.py` | MOJ_SDP CSV→JSON 转换、导入独立表（不进训练宇宙） |
+|  | `run_external_jit_baseline.py` | 纯 JIT 外部基线对照（LOPO 等，不写 model_info） |
+| LLM | `warmup_llm.py` | 预热/自检 LLM 解释通道 |
+
+> Web 端等价能力：SZZ 审核在前端项目详情面板完成（决策落 `szz_review_decision`，
+> 接受后写回 `commit_info`）；Final Fusion 训练在模型管理页触发，经 Server 调
+> 引擎 `POST /internal/fusion/train`（强制要求库内同时存在正负标签）。
+
+## 服务控制台 Manager（manager/，:8123）
+
+`manager/manager.py` 是与 AI 服务**完全独立**的轻量 FastAPI（仅依赖 fastapi/uvicorn/psutil，
+见 `manager/requirements.txt`），唯一职责是启动 / 停止 / 健康探测 Spring Boot(8080)
+与本引擎(8000)，从而在两个业务服务都停止时仍能被前端重新拉起：
+
+- 启动：`python code-defect-engine/manager/manager.py`，或由前端 `npm run dev`
+  的 `start-manager.mjs` 自动自举；默认端口 8123，占用自动顺延并写根 `.manager-runtime.json`。
+- 七态健康机、异步 `operationId`、进程树身份校验（不会误杀占用端口的无关程序如 Nahimic）、
+  Windows 下 CTRL_BREAK 优雅停止。
+- 常用接口：`GET /status`、`POST /start|/stop|/restart[/{key}]`、`GET /operations/{id}`。
+- Manager 不 import 本引擎的 `app/` 业务代码，二者无运行时耦合。
 
 ## 测试
 
@@ -125,7 +180,8 @@ Web 化长任务接口位于 `/internal` 前缀（同样受内部令牌保护）
 ```
 
 覆盖：API 契约、Git 安全（协议/路径）、SZZ 规则与审核、LLM 解释与提示注入、
-数据集切分/版本化、融合训练/预测、断点续训、引擎鉴权等，共 450 个用例。
+数据集切分/版本化、融合训练/预测、最终重训、断点续训、引擎鉴权等；
+当前 32 个测试文件、约 390 个测试函数。
 
 ## 安全设计
 

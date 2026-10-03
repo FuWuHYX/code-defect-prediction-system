@@ -49,6 +49,20 @@ outputs/
 data/finetune/
 data/szz/
 
+# ===== Final Fusion 融合数据集产物（npz，run_final_retrain.py 可重新生成；
+#       体积随标注样本增长，当前 10k+ 样本约 64MB，禁止入库） =====
+data/fusion/
+
+# ===== 多项目采集断点进度（每个项目一个 *_progress.json，纯本机运行时状态） =====
+data/collection/
+# 外部公开数据集（MOJ_SDP 等，体积大、可重新下载，仅本地留存）
+data/external/
+# GitHub 爬虫自动生成的项目清单（可由 scripts/crawl_github_projects.py 重新生成）
+data/projects.crawled*.yaml
+data/projects.crawled.java0.yaml
+data/projects.crawled.python0.yaml
+data/projects.crawled.spring0.yaml
+
 # ===== 日志 =====
 logs/
 *.log

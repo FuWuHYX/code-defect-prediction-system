@@ -48,8 +48,12 @@ public class SecurityConfig {
                         "/api/auth/check-username",
                         "/api/system/health",
                         "/api/system/engine-health",
+                        // Actuator 健康端点：供 8123 服务控制台 Manager 免鉴权探活（仅 health，无敏感细节）
+                        "/actuator/health",
+                        "/actuator/health/**",
                         // SSE 进度订阅：EventSource 无法携带 Authorization 头，
-                        // 放行后由 AnalysisTaskController 手工校验 query token
+                        // 放行后由 AnalysisTaskController 手工校验一次性订阅票据（?ticket=）；
+                        // 票据由已鉴权的 POST /api/analysis-tasks/*/events-ticket 换取
                         "/api/analysis-tasks/*/events",
                         "/doc.html",
                         "/doc.html/**",

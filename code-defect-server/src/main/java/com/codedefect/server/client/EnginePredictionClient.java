@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
@@ -74,6 +75,14 @@ public class EnginePredictionClient {
             return response.data();
         } catch (EnginePredictionException e) {
             throw e;
+        } catch (HttpClientErrorException e) {
+            // 引擎 4xx（如 FastAPI 对 top_n 越界返回 422）属于请求参数错误，
+            // 不能误报为引擎不可用，交由上层映射为 400
+            log.warn("Engine 拒绝预测请求 status={} body={}",
+                    e.getStatusCode(), e.getResponseBodyAsString());
+            throw new EnginePredictionException(
+                    "引擎拒绝请求（参数错误）：" + e.getResponseBodyAsString(),
+                    "ENGINE_BAD_REQUEST", e);
         } catch (RestClientException e) {
             log.warn("调用 Engine 在线预测失败：{}", e.getMessage());
             throw new EnginePredictionException(

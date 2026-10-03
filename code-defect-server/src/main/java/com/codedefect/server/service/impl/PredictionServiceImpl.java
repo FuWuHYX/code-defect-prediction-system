@@ -100,6 +100,10 @@ public class PredictionServiceImpl implements PredictionService {
         } catch (EnginePredictionException e) {
             log.warn("Engine 预测失败 commitId={} code={} msg={}",
                     commitId, e.getErrorCode(), e.getMessage());
+            // 引擎 4xx（参数非法）直接返回 400，不落 FAILED 记录污染预测历史
+            if ("ENGINE_BAD_REQUEST".equals(e.getErrorCode())) {
+                throw new BusinessException(400, "预测请求参数错误：" + e.getMessage());
+            }
             recordFailedPrediction(commitId, e.getErrorCode(), e.getMessage());
             throw new BusinessException(500, "AI 引擎预测失败：" + e.getMessage());
         }
@@ -263,13 +267,23 @@ public class PredictionServiceImpl implements PredictionService {
         EngineExplanationResult r;
         try {
             r = engineExplanationClient.explain(commitId, safeTopN, refresh);
+            validateExplanationResult(r);
         } catch (EngineExplanationException e) {
             log.warn("LLM 解释失败 commitId={} code={} msg={}",
                     commitId, e.getErrorCode(), e.getMessage());
-            recordFailedExplanation(latest, e);
+            // 引擎 4xx（参数非法）直接返回 400，不把解释状态置为 FAILED
+            if ("ENGINE_BAD_REQUEST".equals(e.getErrorCode())) {
+                throw new BusinessException(400, "解释请求参数错误：" + e.getMessage());
+            }
+            recordFailedExplanation(latest, e.getMessage());
             throw new BusinessException(500, "AI 解释生成失败：" + e.getMessage());
+        } catch (BusinessException e) {
+            // 引擎返回结构不合法：与调用失败同等处理，必须落 FAILED 并清空旧解释，
+            // 否则前端会在旧 SUCCESS 状态下继续展示过期结论（严重误导）
+            log.warn("LLM 解释校验失败 commitId={} reason={}", commitId, e.getMessage());
+            recordFailedExplanation(latest, e.getMessage());
+            throw e;
         }
-        validateExplanationResult(r);
 
         // 优先更新引擎返回模型对应的行（正常与 latest 相同）；找不到则更新最新行
         PredictionResult target = latest;
@@ -339,14 +353,14 @@ public class PredictionServiceImpl implements PredictionService {
      * 关键：旧解释（上一次 SUCCESS）的全部内容必须显式清空，
      * 否则前端会在“解释失败”状态下继续展示过期结论，属于严重误导。
      */
-    private void recordFailedExplanation(PredictionResult row, EngineExplanationException e) {
+    private void recordFailedExplanation(PredictionResult row, String errorMessage) {
         TransactionTemplate tx = new TransactionTemplate(transactionManager);
         try {
             tx.executeWithoutResult(status -> predictionResultMapper.update(null,
                     new LambdaUpdateWrapper<PredictionResult>()
                             .eq(PredictionResult::getId, row.getId())
                             .set(PredictionResult::getExplanationStatus, EXPL_FAILED)
-                            .set(PredictionResult::getExplanationError, truncate(e.getMessage()))
+                            .set(PredictionResult::getExplanationError, truncate(errorMessage))
                             // 清空旧的成功解释内容（含数组 JSON 列与 LLM 原始返回）
                             .set(PredictionResult::getLlmProvider, null)
                             .set(PredictionResult::getLlmModel, null)

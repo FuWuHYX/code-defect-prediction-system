@@ -28,6 +28,7 @@ from typing import Callable, Optional
 ProgressCallback = Callable[[str, int, str], None]
 
 from app.core.logger import get_logger
+from app.feature.feature_utils import DEFAULT_FEATURE_VERSION
 from app.finetune.metrics import compute_classification_metrics
 from app.fusion.fusion_config import (
     DEFECT_DECISION_THRESHOLD,
@@ -377,6 +378,8 @@ def _persist_record(
         "version": version,
         "framework": framework,
         "feature_layout": FEATURE_LAYOUT,
+        # 训练所用的特征版本：在线推理必须按它去 feature_data 取数（口径闭环）
+        "feature_version": DEFAULT_FEATURE_VERSION,
         "dimensions": {
             "jit_dim": JIT_DIM,
             "embedding_dim": EMBEDDING_DIM,
@@ -515,6 +518,7 @@ def run_final_fusion(
             "fusion_dim": FUSION_DIM,
             "fusion_dim_is_783": FUSION_DIM == 783,
             "feature_layout": FEATURE_LAYOUT,
+            "feature_version": DEFAULT_FEATURE_VERSION,
         },
         "models": {
             "fusion_lr": _rec_payload(lr_rec),

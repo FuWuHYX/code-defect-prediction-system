@@ -59,6 +59,22 @@ class SzzTaskRegistry:
         self.base_dir = base_dir
         self._stores: Dict[int, BackgroundTaskStore] = {}
         self._lock = threading.Lock()
+        # 「启动中」项目占位：把 active 判空 + create 收敛为原子操作，
+        # 防止并发 POST 通过先查后建竞态为同一项目起两条 SZZ 任务。
+        self._starting: set = set()
+
+    def try_reserve(self, project_id) -> bool:
+        """原子占位项目启动名额；False 表示同项目已有启动流程在进行。"""
+        project_id = int(project_id)
+        with self._lock:
+            if project_id in self._starting:
+                return False
+            self._starting.add(project_id)
+            return True
+
+    def release(self, project_id) -> None:
+        with self._lock:
+            self._starting.discard(int(project_id))
 
     def store_for(self, project_id: int) -> BackgroundTaskStore:
         project_id = int(project_id)
@@ -263,31 +279,48 @@ def _run_task(task_id: str, req: SzzRunRequest, progress) -> None:
 
 @router.post("/szz/tasks", summary="启动项目级 SZZ 后台分析")
 def start_szz_task(req: SzzRunRequest) -> ApiResponse:
-    # 按项目加锁：同项目互斥，不同项目可并行
-    active = registry.active_task(req.projectId)
-    if active is not None:
-        return ApiResponse(
-            code=409,
-            message=f"该项目已有 SZZ 分析任务进行中（{active['task_id']}），"
-                    "请等待完成或接续查询当前任务",
-            data={"taskId": active["task_id"], "status": active.get("status")},
-        )
+    # 按项目原子占位：同项目互斥（含「启动中」窗口），不同项目可并行
+    if not registry.try_reserve(req.projectId):
+        return _conflict_response(req.projectId)
     try:
-        precheck = _precheck(req)
-    except SzzGitError as e:
-        logger.warning("szz precheck rejected: %s", e)
-        return ApiResponse(code=400, message=f"SZZ 启动失败：{e}")
-    except Exception as e:  # noqa: BLE001 - MySQL 不可达等环境问题
-        logger.exception("szz precheck crashed")
-        return ApiResponse(code=400, message=f"SZZ 启动失败：{e}")
+        # 占位后再判空：拦截已存在的活动任务（跨请求串行，不会与创建竞态）
+        active = registry.active_task(req.projectId)
+        if active is not None:
+            return _conflict_response(req.projectId, active)
+        try:
+            precheck = _precheck(req)
+        except SzzGitError as e:
+            logger.warning("szz precheck rejected: %s", e)
+            return ApiResponse(code=400, message=f"SZZ 启动失败：{e}")
+        except Exception as e:  # noqa: BLE001 - MySQL 不可达等环境问题
+            logger.exception("szz precheck crashed")
+            return ApiResponse(code=400, message=f"SZZ 启动失败：{e}")
 
-    eta = _eta_reference(req.projectId, req)
-    store = registry.store_for(req.projectId)
-    task = store.create(steps=STEPS, stats={"precheck": precheck, "eta": eta})
-    store.submit(task["task_id"],
-                 lambda progress: _run_task(task["task_id"], req, progress))
-    logger.info("szz task submitted: %s project=%s", task["task_id"], req.projectId)
-    return ApiResponse(data={"taskId": task["task_id"], "status": task["status"]})
+        eta = _eta_reference(req.projectId, req)
+        store = registry.store_for(req.projectId)
+        task = store.create(steps=STEPS,
+                            stats={"precheck": precheck, "eta": eta,
+                                   "projectId": req.projectId})
+        store.submit(task["task_id"],
+                     lambda progress: _run_task(task["task_id"], req, progress))
+        logger.info("szz task submitted: %s project=%s", task["task_id"], req.projectId)
+        return ApiResponse(data={"taskId": task["task_id"], "status": task["status"]})
+    finally:
+        registry.release(req.projectId)
+
+
+def _conflict_response(project_id: int, active: Optional[dict] = None) -> ApiResponse:
+    """409：同项目已有 SZZ 任务进行中 / 正在启动，携带 taskId 供前端接续。"""
+    if active is None:
+        active = registry.active_task(project_id)
+    if active is None:
+        return ApiResponse(code=409, message="该项目已有 SZZ 分析任务正在启动，请稍后重试")
+    return ApiResponse(
+        code=409,
+        message=f"该项目已有 SZZ 分析任务进行中（{active['task_id']}），"
+                "请等待完成或接续查询当前任务",
+        data={"taskId": active["task_id"], "status": active.get("status")},
+    )
 
 
 @router.get("/szz/tasks/active", summary="查询项目当前活动 SZZ 任务")
@@ -324,7 +357,7 @@ def get_szz_candidates(
     decision: str = "ALL",
     keyword: str = "",
     page: int = Query(1, ge=1),
-    pageSize: int = Query(0, ge=0, le=PAGE_SIZE_CEILING),
+    pageSize: int = Query(web_store.DEFAULT_PAGE_SIZE, ge=1, le=PAGE_SIZE_CEILING),
     evidenceLimit: int = Query(web_store.MAX_EVIDENCE_PER_CANDIDATE,
                                 ge=1,
                                 description="单候选证据条数，超过 200 自动截断"),

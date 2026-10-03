@@ -38,6 +38,7 @@ REQUEST_ID_HEADER = "X-Request-Id"
 # 免内部鉴权的路径：健康检查 + 根路径 + 开启时的 OpenAPI 文档页
 _AUTH_EXEMPT_PATHS = {
     "/",
+    "/health",
     f"{settings.API_PREFIX}/health",
     "/docs",
     "/redoc",
@@ -72,14 +73,19 @@ app.add_middleware(
 
 @app.middleware("http")
 async def verify_internal_token(request: Request, call_next):
-    """内部鉴权中间件：校验 X-Engine-Token。
+    """内部鉴权中间件：校验 X-Engine-Token（fail-closed）。
 
-    - 未配置 ENGINE_INTERNAL_TOKEN 时视为未启用（放行），启动时已打印告警。
-    - 配置后：健康检查等豁免路径放行，其余请求必须携带正确 token，否则 401。
+    - 已配置 ENGINE_INTERNAL_TOKEN：豁免路径放行，其余请求必须携带正确 token，否则 401。
+    - 未配置 ENGINE_INTERNAL_TOKEN：
+        * 默认拒绝（503）——防止生产/演示部署漏配 token 时 /internal/** 写标签、
+          训练等破坏性接口裸奔；
+        * 仅当显式设置 ENGINE_ALLOW_UNAUTHENTICATED=true（本地开发/测试）时放行。
     - token 绝不写入日志。
     """
     expected = settings.INTERNAL_TOKEN
-    if expected and request.url.path not in _AUTH_EXEMPT_PATHS:
+    if request.url.path in _AUTH_EXEMPT_PATHS:
+        return await call_next(request)
+    if expected:
         if request.headers.get(ENGINE_TOKEN_HEADER) != expected:
             return JSONResponse(
                 status_code=401,
@@ -90,6 +96,16 @@ async def verify_internal_token(request: Request, call_next):
                     "errorCode": "ENGINE_UNAUTHORIZED",
                 },
             )
+    elif not settings.ALLOW_UNAUTHENTICATED:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": 503,
+                "message": "engine internal auth not configured",
+                "data": None,
+                "errorCode": "ENGINE_AUTH_NOT_CONFIGURED",
+            },
+        )
     return await call_next(request)
 
 
@@ -134,16 +150,36 @@ def root() -> dict:
             "service": settings.SERVICE_CODE,
             "name": settings.APP_NAME,
             "docs": "/docs" if settings.DOCS_ENABLED else None,
-            "health": f"{settings.API_PREFIX}/health",
+            "health": "/health",
+        },
+    }
+
+
+@app.get("/health", tags=["健康检查"], summary="根级健康检查（供服务控制台 Manager 探活）")
+def root_health() -> dict:
+    """根级健康检查，免内部 token；与 /api/engine/health 同结构，供 8123 Manager 探活。"""
+    return {
+        "code": 200,
+        "message": "success",
+        "data": {
+            "service": settings.SERVICE_CODE,
+            "status": "UP",
         },
     }
 
 
 if __name__ == "__main__":
     if not settings.INTERNAL_TOKEN:
-        logger.warning(
-            "ENGINE_INTERNAL_TOKEN 未配置：内部接口未鉴权，仅限本地开发使用"
-        )
+        if settings.ALLOW_UNAUTHENTICATED:
+            logger.warning(
+                "ENGINE_INTERNAL_TOKEN 未配置且已显式开启 ENGINE_ALLOW_UNAUTHENTICATED："
+                "内部接口未鉴权，仅限本地开发使用，严禁用于生产/演示部署"
+            )
+        else:
+            logger.warning(
+                "ENGINE_INTERNAL_TOKEN 未配置：内部接口将以 503 拒绝所有请求。"
+                "本地开发请配置 token，或显式设置 ENGINE_ALLOW_UNAUTHENTICATED=true"
+            )
     logger.info("starting %s on %s:%s", settings.APP_NAME, settings.APP_HOST, settings.APP_PORT)
     uvicorn.run(
         "main:app",

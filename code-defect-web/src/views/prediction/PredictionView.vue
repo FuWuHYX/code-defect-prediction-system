@@ -226,6 +226,9 @@ async function loadAll(commitId) {
       prediction.value = res.data
       if (res.data.predictionStatus === 'SUCCESS' && res.data.shapStatus === 'SUCCESS') {
         await loadShap(commitId)
+      } else if (res.data.predictionStatus === 'SUCCESS') {
+        // 预测成功但无 SHAP：明确告知原因，不静默留空表
+        shapLoadError.value = shapUnavailableMessage(res.data)
       }
     } else {
       loadError.value = res.message || '暂无预测结果'
@@ -243,16 +246,34 @@ async function loadAll(commitId) {
   }
 }
 
+/** SHAP 不可用时给出可区分的具体原因（FAILED=引擎计算失败 / 其它=尚未生成） */
+function shapUnavailableMessage(pred) {
+  return pred?.shapStatus === 'FAILED'
+    ? 'SHAP 解释计算失败（引擎侧计算异常），预测结果仍然有效；可重新发起预测以重试生成解释'
+    : 'SHAP 解释尚未生成，可重新发起预测生成解释'
+}
+
 async function loadShap(commitId) {
   try {
     const res = await getPredictionShap(commitId, 10)
     if (res.code === 200 && res.data) {
       shap.value = res.data
     } else {
-      shapLoadError.value = res.message || 'SHAP 结果不可用'
+      shapLoadError.value = res.message || 'SHAP 解释未生成'
     }
   } catch (e) {
-    shapLoadError.value = 'SHAP 结果查询失败'
+    // 按 HTTP 状态区分原因，避免所有失败统一归因为「查询失败」
+    const status = e?.response?.status
+    const serverMessage = e?.response?.data?.message
+    if (status === 403) {
+      shapLoadError.value = serverMessage || '无权限查看该 Commit 的 SHAP 解释'
+    } else if (status === 404) {
+      shapLoadError.value = serverMessage || 'SHAP 解释未生成，请先完成一次成功预测'
+    } else if (status >= 500) {
+      shapLoadError.value = serverMessage || 'SHAP 解释查询失败（服务端异常），请稍后重试'
+    } else {
+      shapLoadError.value = serverMessage || 'SHAP 解释查询失败，请检查网络后重试'
+    }
   }
 }
 
@@ -271,6 +292,8 @@ async function handlePredict() {
       ElMessage.success('预测完成并已落库')
       if (res.data.shapStatus === 'SUCCESS') {
         await loadShap(commitId)
+      } else if (res.data.predictionStatus === 'SUCCESS') {
+        shapLoadError.value = shapUnavailableMessage(res.data)
       }
     }
   } catch (e) {

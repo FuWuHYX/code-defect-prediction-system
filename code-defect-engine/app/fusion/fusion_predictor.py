@@ -25,6 +25,7 @@ import numpy as np
 
 from app.core.logger import get_logger
 
+from app.feature.feature_utils import DEFAULT_FEATURE_VERSION
 from app.finetune.data_source import build_single_commit_text, connect_db
 from app.finetune.metrics import risk_level
 from app.finetune.semantic_cache import get_or_generate_embeddings
@@ -112,12 +113,21 @@ def latest_model_file(
     return candidates[-1][1]
 
 
-def fetch_single_jit(conn, commit_id: int) -> Optional[dict]:
+def fetch_single_jit(conn, commit_id: int,
+                     feature_version: str = DEFAULT_FEATURE_VERSION) -> Optional[dict]:
+    """读取单个 commit 的 15 维 JIT。
+
+    feature_version 由**模型自身**决定（.meta.json 的 feature_version，缺省回落
+    DEFAULT_FEATURE_VERSION），保证「推理取数口径 = 训练取数口径」，与
+    unified_data.fetch_feature_rows / Java buildSamples 的按版本过滤一致。
+    不限定版本时，同一 commit 存在多版本会取到不确定的行。
+    """
     cols = ", ".join(FEATURE_NAMES)
     with conn.cursor() as cur:
         cur.execute(
-            f"SELECT {cols} FROM feature_data WHERE commit_id = %s",
-            (commit_id,),
+            f"SELECT {cols} FROM feature_data "
+            "WHERE commit_id = %s AND feature_version = %s",
+            (commit_id, feature_version),
         )
         return cur.fetchone()
 
@@ -203,6 +213,17 @@ class FusionPredictor:
                 logger.warning("fusion meta load failed: %s", e)
         logger.info("fusion model loaded: %s", self.model_path)
 
+    def _feature_version(self) -> str:
+        """返回本模型训练时使用的特征版本（口径闭环的唯一来源）。
+
+        取自模型 .meta.json 的 feature_version；旧模型缺该字段时回落
+        DEFAULT_FEATURE_VERSION，行为与改造前一致。
+        """
+        self._ensure_model()
+        meta = self._meta or {}
+        version = meta.get("feature_version")
+        return str(version) if version else DEFAULT_FEATURE_VERSION
+
     # -- 特征装配 ------------------------------------------------------
 
     def build_features(self, conn, commit_id: int):
@@ -218,10 +239,12 @@ class FusionPredictor:
                 error_code="COMMIT_NOT_FOUND",
             ) from e
 
-        feat_row = fetch_single_jit(conn, commit_id)
+        feature_version = self._feature_version()
+        feat_row = fetch_single_jit(conn, commit_id, feature_version)
         if feat_row is None:
             raise FusionInferenceError(
-                f"commit_id={commit_id} 缺少 feature_data 15 维 JIT 特征",
+                f"commit_id={commit_id} 缺少 feature_data 15 维 JIT 特征"
+                f"（feature_version={feature_version}）",
                 error_code="FEATURE_NOT_FOUND",
             )
         jit, sanitized = jit_vector_from_row(feat_row)

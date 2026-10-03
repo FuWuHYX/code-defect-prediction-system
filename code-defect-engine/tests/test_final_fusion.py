@@ -484,7 +484,9 @@ def _patch_inference(monkeypatch, module, *, jit_row=None, emb=None, stats_hit=T
         module, "build_single_commit_text",
         lambda conn, cid: (_fake_sample(cid), {"id": cid}),
     )
-    monkeypatch.setattr(module, "fetch_single_jit", lambda conn, cid: jit_row)
+    # fetch_single_jit 现按模型 meta 的 feature_version 取数，测试补收该参数
+    monkeypatch.setattr(
+        module, "fetch_single_jit", lambda conn, cid, *args, **kwargs: jit_row)
     if emb is None:
         emb = np.zeros((1, EMBEDDING_DIM), dtype=np.float32)
 

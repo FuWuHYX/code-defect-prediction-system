@@ -91,7 +91,7 @@
             </div>
           </div>
           <el-switch v-model="onlyLabeled" inline-prompt active-text="仅已标注"
-            inactive-text="全部" @change="projectId && loadShap" />
+            inactive-text="全部" @change="() => projectId && loadShap()" />
         </div>
 
         <template v-if="projectId">

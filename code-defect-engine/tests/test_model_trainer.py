@@ -111,12 +111,23 @@ def test_split_stratified():
     samples = make_dataset()
     dataset = build_dataset(samples)
     X_train, X_test, y_train, y_test, actual = xgboost_trainer.split_dataset(
-        dataset.X, dataset.y, test_size=0.2, random_state=42)
+        dataset.X, dataset.y, test_size=0.2, random_state=42,
+        method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM)
     assert X_train.shape[0] + X_test.shape[0] == 60
     assert actual == xgboost_trainer.SPLIT_STRATIFIED_RANDOM
     # 类别比例保持
     assert abs(y_train.mean() - dataset.y.mean()) < 0.05
     assert len(np.unique(y_test)) == 2
+
+
+def test_time_based_split_missing_times_raises():
+    """TIME_BASED 但缺 commit_time → 直接报错，绝不静默降级为随机划分。"""
+    samples = make_dataset()
+    dataset = build_dataset(samples)
+    with pytest.raises(xgboost_trainer.DataSplitError) as exc:
+        xgboost_trainer.split_dataset(dataset.X, dataset.y, test_size=0.2,
+                                      method="TIME_BASED", times=None)
+    assert "缺少有效的 commit_time" in str(exc.value)
 
 
 def test_time_based_split_no_future_leakage():
@@ -154,7 +165,8 @@ def test_train_and_evaluate_and_save(tmp_path):
     samples = make_dataset()
     dataset = build_dataset(samples)
     X_train, X_test, y_train, y_test, _ = xgboost_trainer.split_dataset(
-        dataset.X, dataset.y, test_size=0.2, random_state=42)
+        dataset.X, dataset.y, test_size=0.2, random_state=42,
+        method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM)
 
     model = xgboost_trainer.train_classifier(X_train, y_train, random_state=42)
     metrics = evaluate(model, X_test, y_test)
@@ -179,7 +191,8 @@ def test_evaluate_single_class_test_set_no_crash():
     samples = make_dataset(n_normal=30, n_defect=30)
     dataset = build_dataset(samples)
     X_train, X_test, y_train, y_test, _ = xgboost_trainer.split_dataset(
-        dataset.X, dataset.y, test_size=0.2, random_state=42)
+        dataset.X, dataset.y, test_size=0.2, random_state=42,
+        method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM)
     model = xgboost_trainer.train_classifier(X_train, y_train, random_state=42)
 
     # 强制构造单一类别测试集
@@ -198,7 +211,8 @@ def test_evaluate_single_class_test_set_no_crash():
 def test_train_model_end_to_end(tmp_path, monkeypatch):
     """编排服务完整链路 + 模型文件按版本保存。"""
     monkeypatch.setattr("app.model.model_service.MODELS_DIR", tmp_path)
-    request = ModelTrainRequest(model_code="xgboost-baseline", model_version="v1")
+    request = ModelTrainRequest(model_code="xgboost-baseline", model_version="v1",
+                                split_method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM)
     result = train_model(request, make_dataset())
 
     assert result.train_samples + result.test_samples == 60
@@ -215,8 +229,10 @@ def test_retrain_generates_new_version_file(tmp_path, monkeypatch):
     monkeypatch.setattr("app.model.model_service.MODELS_DIR", tmp_path)
     samples = make_dataset()
 
-    train_model(ModelTrainRequest(model_code="xgboost-baseline", model_version="v1"), samples)
-    train_model(ModelTrainRequest(model_code="xgboost-baseline", model_version="v2"), samples)
+    train_model(ModelTrainRequest(model_code="xgboost-baseline", model_version="v1",
+                                  split_method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM), samples)
+    train_model(ModelTrainRequest(model_code="xgboost-baseline", model_version="v2",
+                                  split_method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM), samples)
 
     assert (tmp_path / "xgboost-baseline_v1.json").exists()
     assert (tmp_path / "xgboost-baseline_v2.json").exists()
@@ -254,7 +270,9 @@ def test_three_groups_no_file_overwrite(tmp_path, monkeypatch):
                         ("HISTORY", "xgboost-history"),
                         ("FUSION", "xgboost-fusion")):
         result = train_model(ModelTrainRequest(model_code=code, model_version="v1",
-                                               feature_group=group), samples)
+                                               feature_group=group,
+                                               split_method=xgboost_trainer.SPLIT_STRATIFIED_RANDOM),
+                             samples)
         assert result.feature_group == group
         assert len(result.feature_names) == {"CODE": 5, "HISTORY": 10, "FUSION": 15}[group]
     names = sorted(p.name for p in tmp_path.glob("*.json"))

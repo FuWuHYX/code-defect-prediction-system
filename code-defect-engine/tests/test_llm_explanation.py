@@ -27,6 +27,7 @@ from app.llm.errors import (
     LlmResponseError,
     LlmTimeoutError,
 )
+from app.llm.fallback import build_fallback_segments
 from app.llm.json_parser import parse_llm_json, strip_code_fence
 from app.llm.openai_compatible_client import OpenAICompatibleClient
 from app.llm.orchestrator import execute_llm_explanation
@@ -541,6 +542,109 @@ def test_orchestrator_invalid_top_n():
     with pytest.raises(FusionInferenceError) as ei:
         execute_llm_explanation(1, top_n=0, conn=object())
     assert ei.value.error_code == "INVALID_ARGUMENT"
+
+
+# ---------------------------------------------------------------
+# 离线兜底解释（rule-based fallback）
+# ---------------------------------------------------------------
+
+def _six_segments_non_empty(resp) -> bool:
+    return all([
+        resp.change_summary, resp.risk_reason,
+        resp.defect_type, resp.risk_code,
+        resp.modify_suggestion, resp.test_suggestion,
+    ])
+
+
+def test_orchestrator_fallback_on_llm_timeout(monkeypatch):
+    _patch_context(monkeypatch)
+    resp = execute_llm_explanation(
+        62, top_n=10, conn=object(),
+        llm_client=_FakeLLM(error=LlmTimeoutError("slow")),
+        prediction_func=lambda cid, top_n, conn=None: _prediction(_shap_block()),
+        allow_fallback=True,
+    )
+    assert resp.llm_provider == "local-fallback"
+    assert resp.llm_model == "rule-based-v1"
+    assert _six_segments_non_empty(resp)
+    assert resp.inference_time_ms >= 0
+    assert resp.shap_available is True
+    # 兜底正文必须来自本地信息（SHAP top 特征展示名 / 变更文件）
+    assert "SHAP" in resp.risk_reason
+    assert any("a.py" in c for c in resp.risk_code)
+    assert resp.raw_response  # 兜底原始文本也应回填
+
+
+def test_orchestrator_fallback_disabled_still_raises(monkeypatch):
+    """allow_fallback 默认 False：不改变既有调用方（含单测）行为。"""
+    _patch_context(monkeypatch)
+    with pytest.raises(LlmTimeoutError):
+        execute_llm_explanation(
+            62, conn=object(),
+            llm_client=_FakeLLM(error=LlmTimeoutError("slow")),
+            prediction_func=lambda cid, top_n, conn=None: _prediction(None),
+        )
+
+
+def test_orchestrator_fallback_works_without_shap(monkeypatch):
+    _patch_context(monkeypatch)
+    resp = execute_llm_explanation(
+        62, conn=object(),
+        llm_client=_FakeLLM(error=LlmTimeoutError("slow")),
+        prediction_func=lambda cid, top_n, conn=None:
+            _prediction(_shap_block("FAILED")),
+        allow_fallback=True,
+    )
+    assert resp.llm_provider == "local-fallback"
+    assert resp.shap_available is False
+    assert _six_segments_non_empty(resp)
+    assert "SHAP" in resp.risk_reason  # 明确说明 SHAP 不可用
+
+
+def test_orchestrator_fallback_result_is_cached(monkeypatch):
+    _patch_context(monkeypatch)
+    first = execute_llm_explanation(
+        62, conn=object(),
+        llm_client=_FakeLLM(error=LlmTimeoutError("slow")),
+        prediction_func=lambda cid, top_n, conn=None: _prediction(_shap_block()),
+        allow_fallback=True,
+    )
+    assert first.cached is False
+    # 第二次命中兜底缓存，不再调用（若调用会抛错）
+    bomb = _FakeLLM(error=AssertionError("cache hit must not call LLM"))
+    second = execute_llm_explanation(
+        62, conn=object(), llm_client=bomb,
+        prediction_func=lambda cid, top_n, conn=None: _prediction(_shap_block()),
+        allow_fallback=True,
+    )
+    assert second.cached is True
+    assert second.llm_provider == "local-fallback"
+    assert second.change_summary == first.change_summary
+
+
+def test_build_fallback_segments_is_pure_and_complete(monkeypatch):
+    from app.llm.commit_context import CommitContext
+
+    ctx = CommitContext(
+        commit_id=62, commit_hash="abc", commit_message="fix: null user",
+        diff_text=("### File: a.py (MODIFY)\n+new = 2\n-old = 1\n"
+                   "### File: b.py (ADD)\n+add = 3"),
+        diff_source="git", file_count=2, included_files=2,
+        skipped_files=0, truncated_files=[], original_diff_chars=30,
+        diff_truncated=False,
+    )
+    seg = build_fallback_segments(_prediction(_shap_block()), ctx, None)
+    assert seg.change_summary.startswith("提交说明")
+    assert "a.py" in seg.change_summary
+    assert seg.risk_reason
+    assert seg.defect_type
+    assert any("a.py" in c for c in seg.risk_code)
+    assert seg.modify_suggestion and seg.test_suggestion
+    # to_dict 字段名必须与 parse_llm_json 口径一致
+    assert set(seg.to_dict()) == {
+        "changeSummary", "riskReason", "defectType",
+        "riskCode", "modifySuggestion", "testSuggestion",
+    }
 
 
 # ---------------------------------------------------------------

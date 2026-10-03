@@ -30,7 +30,9 @@ B-SZZ 缺陷标注审核、数据看板与系统管理。
 ```
 code-defect-web/
 ├── package.json / package-lock.json
-├── vite.config.js          # 别名、:5173 代理、manualChunks 分包
+├── scripts/
+│   └── start-manager.mjs   # npm run dev 前置：自举 Manager(:8123)，端口被占时顺延并写发现文件
+├── vite.config.js          # 别名、:5173 代理、Manager 端口发现中间件、manualChunks 分包
 ├── vitest.config.js        # 独立测试配置（jsdom，匹配 src/tests/**/*.spec.js）
 ├── index.html
 ├── nginx.conf              # 生产 Nginx：SPA 回退 + /api 反代（含 SSE）
@@ -38,11 +40,12 @@ code-defect-web/
 └── src/
     ├── main.js             # 应用入口：Pinia / Router / ElementPlus / 图标全局注册
     ├── App.vue
-    ├── api/                # 12 个接口模块（按后端域拆分，均基于 utils/request）
+    ├── api/                # 13 个业务接口模块（按后端域拆分，基于 utils/request）；
+    │                       #   manager.js 调服务控制台，managerBase.js 负责 :8123 端口发现
     ├── layout/             # MainLayout / Sidebar / Header
     ├── views/              # 页面（auth/dashboard/project/commit/prediction/
     │                       #   explanation/model/user/system）
-    ├── components/         # 通用组件：MetricCard、RiskTag、AccessResult
+    ├── components/         # 通用组件：MetricCard、RiskTag、AccessResult、ServiceLauncherDialog
     ├── composables/        # useCountUp / useTypewriter / useLlmHealth
     ├── stores/             # Pinia：user（登录态/角色）、app（全局 UI 状态）
     ├── router/index.js     # 路由表 + 登录/角色守卫
@@ -57,8 +60,10 @@ code-defect-web/
 # 1. 安装依赖（首次，必须 legacy 模式）
 npm install --legacy-peer-deps
 
-# 2. 启动开发服务器（需后端 :8080 已运行；引擎 :8000 按需）
-npm run dev          # http://localhost:5173
+# 2. 启动开发服务器
+#    实际执行 `node scripts/start-manager.mjs && vite`：先自举 Manager(:8123) 再起 Vite。
+#    8080/8000 无需提前手动启动——打开页面后用「服务启动」弹窗经 Manager 一键拉起即可。
+npm run dev          # http://localhost:5173（Manager 控制台 http://localhost:8123）
 
 # 3. 生产构建（需无 chunk 告警：第三方大依赖已做独立分包）
 npm run build        # 产物在 dist/
@@ -75,6 +80,22 @@ npm run test:watch   # watch 模式
 - `/uploads/**` → `http://localhost:8080`（头像等静态资源）
 
 前端本身无 `.env` 文件，所有请求都走相对路径 `/api`，由代理或生产 Nginx 转发。
+
+## 服务自举与控制台（Manager :8123）
+
+前端不直接 spawn 后端进程，而是通过独立的 **Manager 服务控制台**管理 Spring Boot(8080)
+与 FastAPI(8000)，从而消除“业务服务全停时页面无法自举”的死锁：
+
+- **自举**：`npm run dev` 前置脚本 `scripts/start-manager.mjs` 启动
+  `code-defect-engine/manager/manager.py`；Manager 独立于两个业务服务常驻。
+- **端口发现**：默认 :8123，被占用时 Manager 自动顺延并把实际端口写入项目根
+  `.manager-runtime.json`；`api/managerBase.js` 与 Vite 开发中间件读取该文件发现端口，
+  失败再回退 `FALLBACK_PORT=8123`。
+- **交互**：`components/ServiceLauncherDialog.vue`（服务启动弹窗）调 `api/manager.js`
+  发起启动/停止/重启，接口立即返回 `operationId`，前端轮询 `GET /operations/{id}`
+  展示七态（STOPPED/STARTING/HEALTH_CHECKING/RUNNING/STOPPING/FAILED/UNKNOWN）与日志。
+- 健康判定为真实 HTTP 200 + UP（Spring `/actuator/health`、FastAPI `/api/engine/health`），
+  端口可连通不等于就绪。
 
 ## 页面与路由
 

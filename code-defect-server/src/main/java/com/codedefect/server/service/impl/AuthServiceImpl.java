@@ -51,22 +51,22 @@ public class AuthServiceImpl implements AuthService {
                 ? request.getAccount() : request.getUsername();
         String account = rawAccount == null ? null : rawAccount.trim();
         if (!StringUtils.hasText(account)) {
-            throw new BusinessException("账号不能为空");
+            throw new BusinessException(400, "账号不能为空");
         }
         if (!StringUtils.hasText(request.getPassword())) {
-            throw new BusinessException("密码不能为空");
+            throw new BusinessException(400, "密码不能为空");
         }
 
         SysUser user = findLoginUser(account);
         if (user == null) {
-            throw new BusinessException(BAD_CREDENTIALS);
+            throw new BusinessException(401, BAD_CREDENTIALS);
         }
         if (user.getStatus() == null || user.getStatus() != 1) {
-            throw new BusinessException("账号已被禁用，请联系管理员");
+            throw new BusinessException(403, "账号已被禁用，请联系管理员");
         }
 
         if (!matchesAndUpgrade(user, request.getPassword())) {
-            throw new BusinessException(BAD_CREDENTIALS);
+            throw new BusinessException(401, BAD_CREDENTIALS);
         }
 
         // 登录成功：刷新最后登录时间 / IP，累计登录次数 +1
@@ -81,32 +81,32 @@ public class AuthServiceImpl implements AuthService {
 
         // 1. 用户名：5 位以上纯字母（自然不允许 @），且实时唯一
         if (!AccountRules.isUsername(username)) {
-            throw new BusinessException("用户名需为 5 位以上纯字母（大小写字母，不含数字与符号）");
+            throw new BusinessException(400, "用户名需为 5 位以上纯字母（大小写字母，不含数字与符号）");
         }
         if (sysUserMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                 .eq(SysUser::getUsername, username)) > 0) {
-            throw new BusinessException("用户名已被使用，请更换");
+            throw new BusinessException(409, "用户名已被使用，请更换");
         }
 
         // 2. 账号：必须是合法邮箱或手机号，且全局唯一
         if (!StringUtils.hasText(account)) {
-            throw new BusinessException("请输入邮箱或手机号");
+            throw new BusinessException(400, "请输入邮箱或手机号");
         }
         boolean emailMode;
         if (AccountRules.isEmail(account)) {
             emailMode = true;
             if (sysUserMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                     .eq(SysUser::getEmail, account)) > 0) {
-                throw new BusinessException("邮箱已被注册，请更换或直接登录");
+                throw new BusinessException(409, "邮箱已被注册，请更换或直接登录");
             }
         } else if (AccountRules.isPhone(account)) {
             emailMode = false;
             if (sysUserMapper.selectCount(new LambdaQueryWrapper<SysUser>()
                     .eq(SysUser::getPhone, account)) > 0) {
-                throw new BusinessException("手机号已被注册，请更换或直接登录");
+                throw new BusinessException(409, "手机号已被注册，请更换或直接登录");
             }
         } else {
-            throw new BusinessException("请输入正确的邮箱或 11 位手机号");
+            throw new BusinessException(400, "请输入正确的邮箱或 11 位手机号");
         }
 
         // 3. 密码复杂度（长度 8~64 + 至少两类字符 + 弱密码黑名单）
@@ -146,7 +146,7 @@ public class AuthServiceImpl implements AuthService {
     public CurrentUserVO getCurrentUser(Long userId) {
         SysUser user = sysUserMapper.selectById(userId);
         if (user == null) {
-            throw new BusinessException("用户不存在或已被删除");
+            throw new BusinessException(404, "用户不存在或已被删除");
         }
         return toCurrentUserVO(user);
     }

@@ -1,0 +1,27 @@
+# ============================================================
+# code_defect_prediction_db 模块忽略规则
+# 仅作用于本目录；保留上传：README.md、code_defect_prediction_db.sql（纯 DDL）
+# ============================================================
+
+# --- SQL 运行时缓存（id_cache，自动生成，非源码，勿提交）---
+id_cache.db
+id_cache.db-shm
+id_cache.db-wal
+id_cache.db-journal
+
+# 兜底：本目录下任何 SQL 数据库及临时文件
+# *.db
+# *.db-shm
+# *.db-wal
+# *.db-journal
+# *.sqlite
+# *.sqlite3
+
+# --- 大数据量导出 SQL（体积大、属数据而非结构，勿提交）---
+# 外部公开数据集样本导出，需要时由脚本重新导入生成
+external_dataset_sample.sql
+
+# --- 其它临时/备份文件 ---
+*.tmp
+*.bak
+*.log

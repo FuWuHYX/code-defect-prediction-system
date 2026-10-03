@@ -44,9 +44,22 @@ STEP_DONE = "done"
 DEFAULT_RETENTION_DAYS = 7
 _TMP_RETENTION_SECONDS = 24 * 3600
 
+# RUNNING 任务超过该秒数无任何进度更新 → 视为线程挂起，查询时自动置 FAILED
+# （进程崩溃场景由 _recover_interrupted 在重启时处理；这里覆盖「进程存活但
+# 工作线程卡死」导致前端无限轮询的场景。<=0 表示关闭该检测）
+RUNNING_STALE_SECONDS = int(os.getenv("BACKGROUND_TASK_RUNNING_STALE_SECONDS", "7200"))
+
 
 def _now() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _seconds_since(ts) -> Optional[float]:
+    try:
+        dt = datetime.strptime(str(ts), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        return None
+    return (datetime.now() - dt).total_seconds()
 
 
 def new_task_id(kind: str) -> str:
@@ -202,9 +215,40 @@ class BackgroundTaskStore:
             if task is not None and task.get("kind") == self.kind:
                 with self._lock:
                     self._tasks[task_id] = task
+        if task is not None:
+            task = self._fail_if_stale(task_id, task)
         return task
 
-    def list(self, limit: int = 20) -> List[dict]:
+    def _fail_if_stale(self, task_id: str, task: dict) -> dict:
+        """活动任务长时间无进度更新 → 判定线程挂起，查询时置 FAILED。
+
+        覆盖「进程存活但工作线程卡死」场景（进程崩溃已由 _recover_interrupted
+        在重启时处理）。PENDING 同样检测：单执行器被卡死任务阻塞时，排队任务
+        会永久停在 PENDING，同样需要超时兜底，否则前端无限轮询。
+        """
+        if RUNNING_STALE_SECONDS <= 0 or task.get("status") not in ACTIVE_STATUSES:
+            return task
+        elapsed = _seconds_since(task.get("updated_at"))
+        if elapsed is None or elapsed <= RUNNING_STALE_SECONDS:
+            return task
+        with self._lock:
+            current = self._tasks.get(task_id, task)
+            # 双重检查：并发下可能已被执行线程推进到终态
+            if current.get("status") not in ACTIVE_STATUSES:
+                return dict(current)
+            current["status"] = STATUS_FAILED
+            current["error"] = (
+                f"任务超过 {RUNNING_STALE_SECONDS} 秒无进度更新，判定为中断，请重新发起"
+            )
+            current["message"] = "任务执行超时中断"
+            current["updated_at"] = _now()
+            current["finished_at"] = current["updated_at"]
+            self._dump(current)
+            logger.warning("background task marked stale-failed: %s (kind=%s)",
+                           task_id, self.kind)
+            return dict(current)
+
+    def list(self, limit: Optional[int] = 20) -> List[dict]:
         ids = set(self._tasks.keys())
         if self.tasks_dir.exists():
             ids.update(
@@ -212,10 +256,12 @@ class BackgroundTaskStore:
             )
         tasks = [t for t in (self.get(i) for i in ids) if t is not None]
         tasks.sort(key=lambda t: t.get("started_at", ""), reverse=True)
-        return tasks[:limit]
+        # limit 为 None 表示全量返回（防重入判定必须覆盖全部任务，不能截断）
+        return tasks if limit is None else tasks[:limit]
 
     def find_active_id(self) -> Optional[str]:
-        for task in self.list(limit=50):
+        # 全量扫描：任务积压超过任意固定条数时，截断会漏判活动任务导致防重入失效
+        for task in self.list(limit=None):
             if task.get("status") in ACTIVE_STATUSES:
                 return task["task_id"]
         return None

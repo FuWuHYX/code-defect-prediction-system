@@ -161,10 +161,22 @@ class SzzLabelServiceImplTest {
     }
 
     @Test
-    void labelStatsShouldCallEngineWithoutProjectWhenNull() {
+    void labelStatsShouldCallEngineWithoutProjectWhenNullForAdmin() {
+        // 全局统计跨项目聚合，仅 ADMIN（visibleProjectIds()==null）可访问
+        when(dataScopeService.visibleProjectIds()).thenReturn(null);
         Map<String, Object> stats = Map.of("total", 500);
         when(engineSzzClient.getLabelStats(null)).thenReturn(stats);
         assertEquals(stats, service.labelStats(null));
+    }
+
+    @Test
+    void labelStatsShouldRejectGlobalStatsForScopedUser() {
+        // 普通用户 visibleProjectIds() 为非空集合 → 拒绝全局统计，不触达引擎
+        when(dataScopeService.visibleProjectIds()).thenReturn(List.of(2L, 3L));
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.labelStats(null));
+        assertEquals(403, ex.getCode());
+        verify(engineSzzClient, never()).getLabelStats(any());
     }
 
     // ---------------- 审核保存 / 写回 ----------------
